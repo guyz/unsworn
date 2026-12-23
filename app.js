@@ -1,6 +1,6 @@
 // Loads the game in the browser. The engine asks for the files of one area at a time (see src/core/web.gd); this page fetches them, turns the
 // pictures into the format of the graphics chip, puts them into the engine's file system and takes them out again as soon as they are loaded.
-import { Packer } from './tex.js?v=22a0442f'; import { Sound } from './sound.js?v=22a0442f'; import { prepare } from './gpu.js?v=22a0442f';
+import { Packer } from './tex.js?v=d10c239b'; import { Sound } from './sound.js?v=d10c239b'; import { prepare } from './gpu.js?v=d10c239b';
 const $ = s => document.querySelector(s), sub = $('#sub'), bar = $('#bar'), fill = $('#bar i'), go = $('#go'), front = $('#front'), Q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
 const TEST = Q.has('plan'), KEEP = matchMedia('(pointer: coarse)').matches || Q.has('touch'); window.LOG = []; const t0 = performance.now(), say = (k, ...a) => { if (TEST) LOG.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + k + ' ' + a.map(String).join(' ')); else if (k !== '.') console.warn(...a) };
 Error.stackTraceLimit = 90; addEventListener('error', e => say('JSERR', e.message, (e.error?.stack || '').slice(0, 9000))); addEventListener('unhandledrejection', e => say('REJ', e.reason?.stack || e.reason));
@@ -8,8 +8,10 @@ Error.stackTraceLimit = 90; addEventListener('error', e => say('JSERR', e.messag
 // ---------- downloads, kept by the browser for the next visit
 let store = null, M = null;
 const opened = caches?.open('unsworn').then(c => store = c).catch(() => { });
+const coming = new Map();      // files that are on their way into the browser's storage (Site.ahead)
 async function get(url, part, pass) {      // part(bytes so far) while it runs. pass: do not keep it
   await opened; const kept = store && await store.match(url).catch(() => null); if (kept) { const b = await kept.arrayBuffer(); part?.(b.byteLength); return b }
+  if (coming.has(url)) { await coming.get(url); return get(url, part, pass) }
   for (let n = 0; ; n++) try {
     const r = await fetch(url); if (r.status === 404 && n) await renewed(); if (!r.ok) throw Error(url + ' ' + r.status);
     const rd = r.body.getReader(), all = []; let len = 0, at = 0; for (; ;) { const { done, value } = await rd.read(); if (done) break; all.push(value); len += value.length; part?.(len) }
@@ -128,7 +130,12 @@ const Site = window.Site = {
   times: () => Object.entries(job.T).map(([k, v]) => k + ' ' + Math.round(v)).join(', '),
   part: () => (job.sent = Math.max(0, job.sent - 6e6), job.got / job.all),
   words: () => old ? 'A newer version of the game is online. Reload the page to continue from your last save.' : Site.lost ? 'The connection was lost. Trying again.' : job.got < job.all ? `Fetching this area, ${Math.round(job.got / 1e6)} of ${Math.round(job.all / 1e6)} MB. It is kept for the next visit.` : '',
-  ahead(area) { pool(4, JSON.parse(this.list(area)).concat(tunes(area)).filter(p => M.files[p]), async p => { await opened; if (store && !await store.match(M.files[p].u)) await get(M.files[p].u) }) },      // while the player is still in the menu
+  // Brings the files of an area into the browser's storage while the player is still in the menu or watches the prologue. They go straight there and need no memory.
+  // The files of a hero come only when it is known who plays.
+  ahead(area, hero) {
+    const l = JSON.parse(this.list(area)).concat(tunes(area)).filter(p => M.files[p] && (!/models\/hero_(wo)?man/.test(p) || p.includes('_strands') || hero && p.includes('models/hero_' + hero)));
+    return opened.then(() => store && pool(4, l, async p => { const u = M.files[p].u; if (coming.has(u) || await store.match(u)) return; const c = fetch(u).then(r => r.ok ? store.put(u, r) : 0).catch(() => 0).finally(() => coming.delete(u)); coming.set(u, c); await c }));
+  },
   size: () => JSON.stringify([innerWidth, innerHeight]),
   can_fill: () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled), filled: () => !!(document.fullscreenElement || document.webkitFullscreenElement),
   fill() { const d = document, e = d.documentElement; if (Site.filled()) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else Promise.resolve((e.requestFullscreen || e.webkitRequestFullscreen).call(e, { navigationUI: 'hide' })).then(() => Site.touch() && screen.orientation?.lock?.('landscape')).catch(() => 0) },
@@ -184,7 +191,7 @@ async function main() {
   addEventListener('godot-before-callmain', () => { F = eng.h; F.gone = link.gone; const I = JSON.parse(new TextDecoder().decode(imp)), enc = new TextEncoder(); for (const p in I) write(p, enc.encode(I[p])); shaders(sh); imp = sh = folder = null });
   await eng.preloadFile(folder, 'game.shaders.pck');
   const start = async () => { began = true; running(true); go.style.display = 'none'; bar.style.display = 'none'; sub.textContent = 'Opening'; try { await eng.startGame(); say('.', 'STARTED') } catch (x) { say('FAIL', x?.stack || x); return fail('The game could not start. Close other tabs and reload the page.') } if (TEST) Site.started(); $('#canvas').focus() };
-  const early = [ogg('music', 'menu_01'), ogg('music', 'menu_02'), ogg('music', 'elegy'), ...Object.keys(M.files).filter(p => /\/voice\/a1_(pro|open)_/.test(p))]; addEventListener('godot-before-callmain', () => setTimeout(async () => { await Promise.all(early.map(kept)); if (!TEST) { await pool(2, M.art, p => get(M.files[p].u).then(() => { })); pool(2, M.sounds, kept) } }, 0));
+  const early = [ogg('music', 'menu_01'), ogg('music', 'menu_02'), ogg('music', 'elegy'), ...Object.keys(M.files).filter(p => /\/voice\/a1_(pro|open)_/.test(p))]; addEventListener('godot-before-callmain', () => setTimeout(async () => { await Promise.all(early.map(kept)); let a = 'road'; try { a = localStorage.getItem('fs-area') || a } catch { } if (!TEST || Q.has('ahead')) await Site.ahead(a); if (!TEST) { await pool(2, M.art, p => get(M.files[p].u).then(() => { })); pool(2, M.sounds, kept) } }, 0));
   if (TEST) return start();
   bar.style.display = 'none'; let again = 0; try { again = +(sessionStorage.getItem('fs-again') || 0) } catch { } sub.textContent = again ? 'Safari stopped drawing, so the page started again. Go on with your last save.' : light ? 'The browser ran out of memory last time. The game now uses less.' : Site.touch() ? 'Best played with headphones' : 'Best played with headphones and a mouse'; go.style.display = 'block'; go.focus(); go.onclick = () => { if (!Q.has('silent')) audio.unlock(); start() };
 }
