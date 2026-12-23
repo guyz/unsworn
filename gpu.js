@@ -57,8 +57,9 @@ export function prepare() {
     const whole = d => { const m = new Map(), f = s => { if (!(s?.module instanceof Text)) return s; if (!m.has(s.module)) m.set(s.module, s.module.real); return { ...s, module: m.get(s.module) } }; return { ...d, ...(d.vertex && { vertex: f(d.vertex) }), ...(d.fragment && { fragment: f(d.fragment) }), ...(d.compute && { compute: f(d.compute) }) } };
     // It happens that Safari never answers a request. After 40 seconds the page asks again, up to four times. "lost" counts them.
     // The texts of finished shaders stay in memory until Safari tidies up, 700 MB of them. It does so when a script has asked for much memory since the last time.
-    // So every few shaders the page asks for a large block and drops it at once. Nothing is written into it, so it costs nothing.
-    let since = 0; const tidy = link.tidy = now => { if (now || ++since >= (link.small ? 12 : 40)) { since = 0; try { for (let i = 0; i < 4; i++) new ArrayBuffer(1 << 27) } catch (e) { } } };
+    // So every few shaders the page hands a large block from one owner to the next, which counts as asking for it again. Nothing was ever written into it, so it takes
+    // no memory. New blocks do: they are filled with zeros when their place was used before, and that took 700 MB for a moment, more than a phone gives.
+    let since = 0, big = null; try { big = new ArrayBuffer(1 << 27) } catch (e) { } const tidy = link.tidy = now => { if (now || ++since >= (link.small ? 12 : 40)) { since = 0; try { if (big?.transfer) for (let i = 0; i < 6; i++) big = big.transfer(); else for (let i = 0; i < 4; i++) new ArrayBuffer(1 << 27, { maxByteLength: 1 << 27 }) } catch (e) { } } };
     link.lost = 0; const run = job => { on++; let over = false; const free = () => { if (over) return false; over = true; clearTimeout(t); on--; return true };
       const t = setTimeout(() => { if (!free()) return; link.lost++; if (job.done) return next(); if ((job.n = (job.n || 0) + 1) < 4) line.unshift(job); else { job.done = true; link.open--; job.no(new Error('no answer')) } next() }, 40000);
       const end = f => x => { if (!job.done) { job.done = true; link.open--; link.last = performance.now(); f(x); tidy() } if (free()) next() }; let p; try { p = job.go() } catch (e) { p = Promise.reject(e) } p.then(end(job.ok), end(job.no)) };
@@ -93,13 +94,14 @@ let dev, prime; const lay = new Map(), group = new Map();
           try { w.it.postMessage(j.say()) } catch (e) { sent.delete(j.id); w.busy--; go() } }
         if (w.busy || jobs.length || wants(w)) { clearTimeout(w.idle); w.idle = 0 } else if (w.n) w.idle ||= setTimeout(() => { w.idle = 0; if (!w.busy) rest(w) }, 3000) }
       if (!team.some(w => w.ok)) while (jobs.length) jobs.shift().go() };
-    let book = null; const word = x => x < 0 ? book.words[-1 - x] : x;      // a number of the table of texts, or a short text itself
-    link.early = area => { if (!book) return; early.length = 0; const own = area.split('#')[0], all = (b, a) => b?.[a] || b?.[a.split('#')[0]] || [], took = new Set();
+    let pages = null;      // the lists as JSON. They are only read when an area begins, because they take 20 MB when they are open
+    link.early = area => { early.length = 0; if (!pages) return; const book = JSON.parse(new TextDecoder().decode(pages)), word = x => x < 0 ? book.words[-1 - x] : x;      // a number of the table of texts, or a short text itself
+      const own = area.split('#')[0], all = (b, a) => b?.[a] || b?.[a.split('#')[0]] || [], took = new Set();
       // first what this kind of device asked for in this area, then the rest of the area, then the areas next to it, which one helper prepares during play
       const want = [area, ...(book.near?.[own] || [])].flatMap((a, n) => [...all(link.small ? book.phone : book.pc, a), ...(n ? [] : all(book.areas, a))].map(i => [i, n > 0]));
-      for (const [i, far] of want) { if (took.has(i)) continue; took.add(i); const [k, c, l, code] = book.steps[i], key = `["${k}",${book.words[c]},${JSON.stringify(book.words[l])},${JSON.stringify(code.map(word))}]`;
-        if (!made.has(key)) { const id = ++ticket; early.push({ id, key, far, say: () => [id, k, JSON.parse(book.words[c]), book.words[l], code.map(x => x < 0 ? word(x) : link.text(x)).map(window.COLD || (t => t))] }) } } hand() };
-    link.book = b => { book = b };
+      for (const [i, far] of want) { if (took.has(i)) continue; took.add(i); const [k, cn, ln, cl] = book.steps[i], c = book.words[cn], l = book.words[ln], code = cl.map(word), key = `["${k}",${c},${JSON.stringify(l)},${JSON.stringify(code)}]`;
+        if (!made.has(key)) { const id = ++ticket; early.push({ id, key, far, say: () => [id, k, JSON.parse(c), l, code.map(x => typeof x === 'string' ? x : link.text(x)).map(window.COLD || (t => t))] }) } } hand() };
+    link.book = b => { pages = b };
     const hire = d => { if (team.length) return; const n = Math.max(1, Math.min(link.crew || 4, navigator.hardwareConcurrency || 4)), want = { requiredFeatures: [...(d?.requiredFeatures || [])], requiredLimits: { ...(d?.requiredLimits || {}) } };
       try { const u = URL.createObjectURL(new Blob([helper], { type: 'text/javascript' })); for (let i = 0; i < n; i++) { const w = { busy: 0, n: 0, ready: false, begin() { const it = w.it = new Worker(u);
           it.onerror = () => { if (w.it === it) { w.ok = false; rest(w); hand() } };

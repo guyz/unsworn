@@ -15,6 +15,8 @@ canvas{position:fixed;inset:0;display:block;outline:none;touch-action:none}
 h1{font-weight:400;font-size:clamp(38px,8.5vmin,104px);line-height:1;margin:0;color:#e2b765;letter-spacing:.01em}
 #wait{position:fixed;right:max(5.5vw,env(safe-area-inset-right));bottom:calc(env(safe-area-inset-bottom)/2 + 1vh);margin:0;font-size:clamp(12px,1.9vmin,19px);line-height:1.1;color:#b9ab8d;opacity:0;transition:opacity .4s;pointer-events:none;z-index:3}
 #wait.on{opacity:1}
+/* a ring that turns while the page works. The browser moves it on its own, so it keeps turning when everything else has to wait */
+#wait::before,#front.busy #sub::before{content:"";display:inline-block;width:.85em;height:.85em;margin-right:.55em;vertical-align:-.08em;border:.13em solid rgba(226,183,101,.25);border-top-color:#e2b765;border-radius:50%;box-sizing:border-box;animation:ring 1.1s linear infinite}@keyframes ring{to{transform:rotate(360deg)}}
 #sub{margin:.4em 0 1.3em;font-size:clamp(16px,2.6vmin,28px);max-width:32em;line-height:1.4}
 #go{font:inherit;font-size:clamp(20px,3.2vmin,34px);color:#1a1108;background:#d8a54b;border:0;padding:.5em 1.9em .55em;min-height:48px;cursor:pointer;display:none}
 #go:hover{background:#efc270}#go:focus-visible{outline:3px solid #fff3d6;outline-offset:3px}
@@ -28,4 +30,4 @@ h1{font-weight:400;font-size:clamp(38px,8.5vmin,104px);line-height:1;margin:0;co
 <body><canvas id="canvas" tabindex="0"></canvas>
 <main id="front"><h1>Unsworn</h1><p id="sub" role="status">Fetching the game</p><div id="bar"><i></i></div><button id="go">Play</button></main><p id="wait" role="status"></p>
 <div id="turn" role="alert"><svg viewBox="0 0 120 120" aria-hidden="true"><g><rect x="38" y="20" width="44" height="80" rx="8"/><path d="M55 92h10"/></g></svg><b>Turn your device sideways</b><span>Unsworn is played in landscape. If the picture does not turn, switch off the rotation lock in Control Centre.</span></div>
-<script>if(location.protocol==='http:'&&!/^(localhost|[\d.]+|\[.*\])$/.test(location.hostname))location.replace('https'+location.href.slice(4));window.FILES={manifest:'f/0e5b83c6784a.json',imports:'f/3b4ce521aab1.gz'}</script><script type="module" src="app.js?v=d10c239b"></script></body></html>
+<script>if(location.protocol==='http:'&&!/^(localhost|[\d.]+|\[.*\])$/.test(location.hostname))location.replace('https'+location.href.slice(4));window.FILES={manifest:'f/b9fe0f7978e6.json',imports:'f/3b4ce521aab1.gz'}</script><script type="module" src="app.js?v=08556710"></script></body></html>
