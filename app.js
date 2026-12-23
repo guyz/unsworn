@@ -1,0 +1,191 @@
+// Loads the game in the browser. The engine asks for the files of one area at a time (see src/core/web.gd); this page fetches them, turns the
+// pictures into the format of the graphics chip, puts them into the engine's file system and takes them out again as soon as they are loaded.
+import { Packer } from './tex.js?v=22a0442f'; import { Sound } from './sound.js?v=22a0442f'; import { prepare } from './gpu.js?v=22a0442f';
+const $ = s => document.querySelector(s), sub = $('#sub'), bar = $('#bar'), fill = $('#bar i'), go = $('#go'), front = $('#front'), Q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
+const TEST = Q.has('plan'), KEEP = matchMedia('(pointer: coarse)').matches || Q.has('touch'); window.LOG = []; const t0 = performance.now(), say = (k, ...a) => { if (TEST) LOG.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + k + ' ' + a.map(String).join(' ')); else if (k !== '.') console.warn(...a) };
+Error.stackTraceLimit = 90; addEventListener('error', e => say('JSERR', e.message, (e.error?.stack || '').slice(0, 9000))); addEventListener('unhandledrejection', e => say('REJ', e.reason?.stack || e.reason));
+
+// ---------- downloads, kept by the browser for the next visit
+let store = null, M = null;
+const opened = caches?.open('unsworn').then(c => store = c).catch(() => { });
+async function get(url, part, pass) {      // part(bytes so far) while it runs. pass: do not keep it
+  await opened; const kept = store && await store.match(url).catch(() => null); if (kept) { const b = await kept.arrayBuffer(); part?.(b.byteLength); return b }
+  for (let n = 0; ; n++) try {
+    const r = await fetch(url); if (r.status === 404 && n) await renewed(); if (!r.ok) throw Error(url + ' ' + r.status);
+    const rd = r.body.getReader(), all = []; let len = 0, at = 0; for (; ;) { const { done, value } = await rd.read(); if (done) break; all.push(value); len += value.length; part?.(len) }
+    const u = new Uint8Array(len); for (const a of all) { u.set(a, at); at += a.length } const b = u.buffer; Site.lost = false; if (store && !pass) store.put(url, new Response(b)).catch(() => { }); return b;
+  } catch (e) { part?.(0); if (n > 1) Site.lost = true; say('W', 'download', url, e.message); await wait(Math.min(8000, 600 * 2 ** n)) }
+}
+let old = false;      // the site was replaced by a newer version while this page was open or came from the browser's cache: its files are gone
+async function renewed() {
+  if (F) { old = true; return } let last = 0; try { last = +sessionStorage.renewed || 0; sessionStorage.renewed = Date.now() } catch { } if (Date.now() - last < 6e4) return;
+  await fetch(location.href, { cache: 'reload' }).catch(() => { }); location.reload(); await wait(1e4);
+}
+const unzip = b => new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+async function pool(n, list, f) { let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < list.length) await f(list[i++]) })) }
+
+// ---------- the engine's file system
+let F = null;      // the engine's inner object
+function write(path, data) { const b = data instanceof Uint8Array ? data : new Uint8Array(data); F.copyToFS('/' + path, new ArrayBuffer(0)); const n = F.node('/' + path); n.bf = b; n.sf = b.length }
+function wipe(path) { try { F.unlink('/' + path) } catch { } }
+// The finished shaders. The engine gets files with a short stand-in for every long text ("//@number"), see shaders.py. The page keeps the full texts as
+// one table of lines, because they repeat each other a lot, and puts a text together when the graphics chip asks for it.
+function shaders(buf) {
+  const u = new DataView(buf), hl = u.getUint32(0, true), H = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl))); let o = 4 + hl; const [nl, na, nr, np, nb] = H.n, take = n => { const a = new Uint32Array(buf, o, n); o += n * 4; return a };
+  const lens = take(nl), at = take(na), refs = take(nr), pre = take(np), blob = new Uint8Array(buf, o, nb), text = new Uint8Array(buf, o + nb), from = new Uint32Array(nl); let s = 0; for (let i = 0; i < nl; i++) { from[i] = s; s += lens[i] }
+  for (const [name, a, n] of H.files) write('.godot/shader_cache/' + name, blob.subarray(a, a + n));      // a view, no copy: the table stays in memory anyway
+  const D = GPUDevice.prototype, make = D.createShaderModule, dec = new TextDecoder();
+  const full = link.text = i => { const [len, f, n] = H.texts[i], b = new Uint8Array(len); let p = 0; for (let k = f; k < f + n; k++) { const c = pre[k]; for (let r = at[c]; r < at[c + 1]; r++) { const l = refs[r]; b.set(text.subarray(from[l], from[l] + lens[l]), p); p += lens[l] } } return dec.decode(b) };
+  D.createShaderModule = function (d) {
+    const m = d.code.startsWith('//@') && /^\/\/@(\d+)\n/.exec(d.code); if (!m) { const s = make.call(this, d), u = link.idle(d.code); if (u.length) link.skip.set(s, u); return s }
+    const s = make.call(this, link.safari ? { label: d.label, id: +m[1], get code() { return full(m[1]) } } : { ...d, code: full(m[1]) }), u = H.texts[m[1]][3]; if (u) link.skip.set(s, u); return s };
+}
+function ctex(r, format) {      // the engine's own file type for pictures
+  const b = new Uint8Array(52 + r.data.length), v = new DataView(b.buffer); [0x32545347, 1, r.w, r.h, 0x00800000, 0xffffffff, 0, 0, 0, 0].forEach((x, i) => v.setUint32(i * 4, x, true)); v.setUint16(40, r.w, true); v.setUint16(42, r.h, true); v.setUint32(44, r.mips - 1, true); v.setUint32(48, format, true); b.set(r.data, 52); return b
+}
+
+// ---------- what the game calls
+// ---------- speed. "every": the game draws on every first, second … picture of the screen
+let speed = 1, every = 1, rate = 60; { let ahead = 0; const R = requestAnimationFrame.bind(window), d = []; let l = 0; const f = t => { if (l) d.push(t - l); l = t; if (d.length < 40) R(f); else rate = Math.round(1000 / d.sort((a, b) => a - b)[20]) }; R(f);
+  window.requestAnimationFrame = c => { let n = every, t0 = 0; const s = t => { t0 ||= t; if (--n > 0 || Site.busy(t - t0) || ahead > 2 && t - t0 < 10000) { if (link?.safari) Site.tell(t - t0); return R(s) } if (Site.told && !link.open) Site.tell(0);
+    // Safari lets a page run ahead of the graphics chip. Every picture that waits there keeps about 10 MB, so at most three may wait.
+    if (link?.safari && link.queue) { ahead++; const done = () => { ahead-- }; try { return c(t) } finally { link.queue.onSubmittedWorkDone().then(done, done) } } return c(t) }; return R(s) } }
+async function test(ad) {      // a short calculation with many looks into a picture, compared with the time the Mac needs that the game was made on
+  const d = await ad.requestDevice(), n = 1024, tx = d.createTexture({ size: [n, n], format: 'rgba8unorm', usage: 6 }), o = d.createBuffer({ size: n * n, usage: 128 }), px = new Uint8Array(n * n * 4); for (let i = 0; i < px.length; i++) px[i] = i * 2654435761 >>> 24; d.queue.writeTexture({ texture: tx }, px, { bytesPerRow: n * 4 }, [n, n]);
+  const p = await d.createComputePipelineAsync({ layout: 'auto', compute: { module: d.createShaderModule({ code: `@group(0) @binding(0) var t:texture_2d<f32>;@group(0) @binding(1) var s:sampler;@group(0) @binding(2) var<storage,read_write> o:array<f32>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) i:vec3u){var u=vec2f(i.xy)/512.;var c=vec3f(0);for(var k=0;k<96;k++){let q=textureSampleLevel(t,s,u,0.).xyz;c+=pow(q+.01,vec3f(1.3))*inverseSqrt(dot(c,q)+1.);u+=q.xy*.013;}o[i.y*512+i.x]=c.x+c.y+c.z;}` }) } });
+  const g = d.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: tx.createView() }, { binding: 1, resource: d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' }) }, { binding: 2, resource: { buffer: o } }] });
+  const t0 = performance.now(); let best = 1e9, runs = 0; while (performance.now() - t0 < 350 || runs < 3) { const t = performance.now(), e = d.createCommandEncoder(), c = e.beginComputePass(); c.setPipeline(p); c.setBindGroup(0, g); for (let k = 0; k < 32; k++) c.dispatchWorkgroups(64, 64); c.end(); d.queue.submit([e.finish()]); await d.queue.onSubmittedWorkDone(); best = Math.min(best, performance.now() - t); runs++ }
+  d.destroy(); speed = SPEED / best; say('.', 'CHIP', best.toFixed(2), 'ms,', runs, 'runs, speed', speed.toFixed(3));
+}
+const SPEED = /Chrome|Firefox/.test(navigator.userAgent) ? 12.7 : 24;      // milliseconds on that Mac, in Chrome and in Safari
+
+const arts = new Set(); let packer = null, link = null, job = { ready: [], left: 0, got: 0, all: 1 }; const sounds = new Map(), real = new Map();      // real: the pictures on the graphics chip
+const skips = f => Math.max(0, Math.floor(-Math.log2(Math.max(f.d * height() / 2160, 1e-3))));      // sizes too fine for this screen
+const scr = Q.has('screen') ? (([width, height, dpr]) => { if (dpr) Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => dpr }); return { width, height } })(Q.get('screen').split('x').map(Number)) : screen;
+// A phone closes a page that uses too much memory. "fs-run" is only left over when that happened, and then the next start uses less.
+let began = false, light = 0; if (KEEP) try { light = +(localStorage.getItem('fs-light') || 0); if (localStorage.getItem('fs-run')) { light = Math.min(2, light + 1); localStorage.setItem('fs-light', light); localStorage.removeItem('fs-run') } } catch { }
+const running = on => { if (KEEP && !TEST) try { on ? localStorage.setItem('fs-run', 1) : localStorage.removeItem('fs-run') } catch { } };
+const height = () => Math.min(scr.width, scr.height) * devicePixelRatio * [1, .7, .5][light];
+// Phones and tablets have more dots than an eye can tell apart at arm's length. Above these sizes they would only cost memory.
+{ const long = Math.max(scr.width, scr.height), most = matchMedia('(pointer: coarse)').matches || Q.has('touch') ? (long < 1000 ? 1950 : 2400) * [1, .8, .65][light] / long : 9; if (devicePixelRatio > most) Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => most }) }
+const kept = p => { if (!sounds.has(p)) sounds.set(p, get(M.files[p].u)); return sounds.get(p) };      // a downloaded sound file, as it is
+const ogg = (k, n) => `assets/audio/${k}/${n}.ogg`, audio = new Sound(async (k, n) => (await kept(ogg(k, n))).slice(0), (...a) => say('E', 'sound', ...a)); audio.mute = Q.has('mute');
+// The music files of an area as they lie on the server, still packed. Unpacked, only the parts that play now or next are in memory.
+const tunes = a => {      // M.score is data/score.json: the phrases of every kind of area, the fight music that goes with it, the pieces of the bosses
+  const T = M.score, n = [...new Set(a.split(',').flatMap(x => M.songs[x] || M.songs[x.split('#')[0]] || []))], fight = k => [...T.fight[k], T.end[k]].flatMap(b => [b + '_d', b + '_s']);
+  return [...new Set([...n.flatMap(x => T.calm[x] || []), ...n.flatMap(x => T.sets[x] || []).flatMap(fight), ...n.flatMap(x => T.boss[x] ? fight(T.boss[x]) : []), ...(n.includes('ending') ? ['ending', 'elegy'] : [])])].map(x => ogg('music', x)).filter(p => M.files[p]);
+};
+const Site = window.Site = {
+  lost: false,
+  // Safari shows nothing while it translates new shaders, so the page waits for them. "loading": 2 while an area is being built (nothing to see, no waiting),
+  // 1 while everything in it is drawn for the first time (waits until all are ready), 0 during play (waits only a moment), 3 before the first area. many(): the game may show many new things at once.
+  loading: 3, load(n) { this.loading = n; if (!n) link?.tidy?.(true) }, busy(ms) { return !!link?.safari && link.open > 0 && (this.loading === 1 ? performance.now() - link.last < 30000 : !this.loading && performance.now() - link.since < 150) }, many() { return !!link?.safari },
+  asked() { return link?.asked || 0 }, left(n) { let k = 0; if (link?.safari) for (const i of link.todo) if (i > n) k++; return k },      // how many requests came so far, how many of those after the n-th are not done
+  // The game cannot draw while it waits, so the page itself says what happens.
+  tell(ms) { const e = $('#wait'), on = ms > 2500 && this.loading === 1; if (on) e.textContent = `Safari is preparing new graphics, ${link.open} left`; if (on !== this.told) { this.told = on; e.classList.toggle('on', on) } },
+  list: ids => JSON.stringify([...new Set(ids.split(',').flatMap(a => M.areas[a] || M.areas[a.split('#')[0]] || []))].sort((a, b) => /glb|res/.test(a.slice(-3)) - /glb|res/.test(b.slice(-3)))),
+  tune_play: (i, n, t, g) => { if (M.files[ogg('music', n)]) audio.tune_play(i, n, t, g) }, tune_to: (i, t, g, s, e) => audio.tune_to(i, t, g, s, e), tune_load: n => { if (M.files[ogg('music', n)]) audio.tune_load(n) }, tune_clock: () => audio.tune_clock(), tune_want: l => { pool(2, JSON.parse(l).map(n => ogg('music', n)).filter(p => M.files[p]), p => kept(p).catch(() => { })) }, ambience: n => audio.ambience(n), hush: () => audio.hush(), volume: (b, v) => audio.volume(b, v), duck: (d, h, b) => audio.duck(d, h, b),
+  // The game names the lines that can be spoken next: those of the area, of the open quests and of a talk that begins. Only the last 150 stay in memory.
+  voice_want(ids) {
+    const l = ids.split(',').map(id => ogg('voice', id)).filter(p => M.files[p] && !sounds.has(p)); pool(3, l, p => kept(p).catch(() => sounds.delete(p)));
+    const old = [...sounds.keys()].filter(p => p.includes('/voice/')); for (const p of old.slice(0, Math.max(0, old.length - 150))) sounds.delete(p);
+  },
+  voice(id) { const f = M.files[ogg('voice', id)]; if (!f) return 0; audio.voice(id); return f.sec },
+  sound_ready() { get(M.hall).then(w => audio.hall(F.buses, w)).catch(e => say('E', 'hall', e.message)) },
+  fetch(list, area) {
+    list = JSON.parse(list);
+    const J = job = { ready: [], models: [], pics: 0, left: list.length, got: 0, all: list.reduce((s, p) => s + M.files[p].s, 0) || 1, songs: false, sent: 0 };
+    const some = f => { let was = 0; return n => { J.got += n - was; was = n } }, pics = list.filter(p => M.files[p].w), rest = list.filter(p => !M.files[p].w); J.pics = pics.length;
+    if (link.early) { link.early(area); try { localStorage.setItem('fs-area', area) } catch { } }
+    const songs = tunes(area);
+    Promise.all(songs.slice(0, 6).map(kept)).catch(() => { }).then(() => { J.songs = true; pool(2, songs.slice(6), p => kept(p).catch(() => { })) });      // six parts are enough to begin with, the others follow while the hero already walks
+    let room = KEEP ? 5e6 : 5e7; const T = J.T = { get: 0, decode: 0, pack: 0 }, queue = [], block = new Uint8Array(16); let open = pics.length;
+    pool(8, pics, async p => {      // on a phone the packed picture is kept, because packing takes its graphics chip a while. On a computer the download is kept.
+      const f = M.files[p], q = performance.now(), part = some(), key = `packed/${packer.kind}${skips(f)}/${f.u}`; if (KEEP && store) { const k = await store.match(key).catch(() => null); if (k) { const b = await k.arrayBuffer(); part(f.s); queue.push([p, b, true]); while (queue.length > 12) await wait(10); return } }
+      const b = await get(f.u, part, KEEP); T.get += performance.now() - q; queue.push([p, b]); while (queue.length > 12) await wait(10) });
+    const work = async () => { while (open > 0) { const x = queue.shift(); if (!x) { await wait(4); continue } open--; const [p, b, packed] = x, f = M.files[p], skip = skips(f); let t = packed && packer.unpack(b, f.w, f.h, skip);
+      if (!t) { const px = Math.min(f.w * f.h, KEEP ? 5e6 : 5e7); while (room < px) await wait(4); room -= px; const src = packed ? await get(f.u, null, true) : b, q0 = performance.now(), bmp = await createImageBitmap(new Blob([src], { type: 'image/' + ({ avif: 'avif', webp: 'webp' }[f.u.split('.').pop()] ?? 'jpeg') }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }), q1 = performance.now(); T.decode += q1 - q0;
+        t = await packer.pack(bmp, { alpha: !!f.a, normal: !!f.n, skip, keep: KEEP && store ? k => store.put(`packed/${packer.kind}${skip}/${f.u}`, new Response(k)).catch(e => say('W', 'keep', e.message)) : null }); bmp.close(); room += px; T.pack += performance.now() - q1 }
+      real.set(p, t); write(f.to, ctex({ data: block, w: 4, h: 4, mips: 1 }, packer.kind === 'astc' ? 35 : 22)); J.ready.push(p) } }; work(); work(); work();
+    pool(6, rest, async p => { const f = M.files[p], b = await get(f.u, some()); write(f.to, f.z ? await unzip(b) : b); J.models.push(p) });
+  },
+  next() {      // the next file that is ready. Models only after all pictures, because they use them. About 6 MB per frame, because the engine keeps the largest transfer buffer it ever needed.
+    const J = job, l = J.ready.length ? J.ready : J.pics > 0 ? null : J.models; if (!l?.length) return J.left <= 0 && J.songs ? 'end' : '';
+    const n = F.node('/' + M.files[l[0]].to).sf; if (J.sent && J.sent + n > 12e6) return ''; J.sent += n; const p = l.shift(); if (l === J.ready) { J.pics--; link.next = real.get(p) } J.left--; return p },
+  flag: n => Q.has(n),      // for tests
+  speed: () => +Q.get('speed') || speed,
+  pace(n) { every = Math.max(1, Math.round(rate / n)) },
+  shrink(k) { const d = devicePixelRatio * k; Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => d }) },
+  has: p => !!M.files[p],
+  art(p) { const f = M.files[p]; arts.add(p); get(f.u).then(b => f.z ? unzip(b) : b).then(b => { write(f.to, b); arts.delete(p) }) },      // a painting
+  art_here: p => !arts.has(p),
+  place: p => M.files[p].to,
+  blank(p) { const f = M.files[p]; write(f.to, ctex({ data: new Uint8Array(16), w: 4, h: 4, mips: 1 }, packer.kind === 'astc' ? 35 : 22)); link.next = link.now = null; return f.to },      // an empty picture of one block
+  id: p => M.files[p]?.id || '',
+  loaded(p) { wipe(M.files[p].to); link.next = link.now = null },
+  drop(p) { real.get(p)?.destroy(); real.delete(p) },      // the engine does not use this picture any more
+  times: () => Object.entries(job.T).map(([k, v]) => k + ' ' + Math.round(v)).join(', '),
+  part: () => (job.sent = Math.max(0, job.sent - 6e6), job.got / job.all),
+  words: () => old ? 'A newer version of the game is online. Reload the page to continue from your last save.' : Site.lost ? 'The connection was lost. Trying again.' : job.got < job.all ? `Fetching this area, ${Math.round(job.got / 1e6)} of ${Math.round(job.all / 1e6)} MB. It is kept for the next visit.` : '',
+  ahead(area) { pool(4, JSON.parse(this.list(area)).concat(tunes(area)).filter(p => M.files[p]), async p => { await opened; if (store && !await store.match(M.files[p].u)) await get(M.files[p].u) }) },      // while the player is still in the menu
+  size: () => JSON.stringify([innerWidth, innerHeight]),
+  can_fill: () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled), filled: () => !!(document.fullscreenElement || document.webkitFullscreenElement),
+  fill() { const d = document, e = d.documentElement; if (Site.filled()) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else Promise.resolve((e.requestFullscreen || e.webkitRequestFullscreen).call(e, { navigationUI: 'hide' })).then(() => Site.touch() && screen.orientation?.lock?.('landscape')).catch(() => 0) },
+  lines: () => Math.round(height()),
+  safe() {      // how far the camera notch, the round corners and the home bar reach into the screen
+    if (Q.has('safe')) return '[' + (innerWidth > innerHeight ? '59,0,59,21' : '0,59,0,34') + ']';
+    const t = document.createElement('div'); t.style.cssText = 'position:fixed;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'; document.body.append(t); const c = getComputedStyle(t), r = [c.paddingLeft, c.paddingTop, c.paddingRight, c.paddingBottom].map(parseFloat); t.remove(); return JSON.stringify(r) },
+  touch: () => matchMedia('(pointer: coarse)').matches || Q.has('touch'),
+  started() { front.style.opacity = 0; setTimeout(() => front.remove(), 1000) },
+};
+
+// Phones and tablets play in landscape only. Safari does not let a page fix the position of the screen, so the page asks for it when the device is upright.
+// Until it is turned, the game is held as if the player had left the page: saved, paused and silent, and no picture is drawn.
+let upright = false; const held = [], frame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = f => upright ? (held.push(f), 0) : frame(f);
+const level = () => { const u = Site.touch() && innerHeight > innerWidth; if (u === upright) return; if (u) Site.hidden?.(); upright = u; $('#turn').classList.toggle('on', u); audio.pause(u || document.hidden); if (!u) for (const f of held.splice(0)) frame(f) };
+addEventListener('resize', level); level();
+document.addEventListener('visibilitychange', () => { if (document.hidden) Site.hidden?.(); if (began) running(!document.hidden); audio.pause(document.hidden || upright) }); addEventListener('pagehide', () => { running(false); Site.hidden?.() });
+
+if (TEST && Q.has('sound')) { let sum = 0, n = 0, top = 0, k = 0; setInterval(() => { const c = audio.ctx; if (!c) return; if (!audio.meter) { audio.meter = new AnalyserNode(c, { fftSize: 32768 }); audio.end.out.connect(audio.meter) }      // loudness, measured without a gap
+  const d = new Float32Array(32768); audio.meter.getFloatTimeDomainData(d); for (const x of d) { sum += x * x; top = Math.max(top, Math.abs(x)) } n += 32768; if (++k % 6) return;
+  say('.', 'SOUND', c.state, 'level', (10 * Math.log10(sum / n + 1e-12)).toFixed(1), 'dB, top', top.toFixed(3), 'parts', audio.parts.size, 'waiting', audio.ready.size, 'air', audio.air, 'buses', F?.buses?.length); sum = n = top = 0 }, 32768 / 48) }
+
+// ---------- start
+const fail = (t) => { sub.textContent = t; bar.style.display = 'none' };
+async function main() {
+  const ad = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
+  if (!ad) return fail('This browser cannot draw the game. It needs Safari on iOS or macOS 26, or a current Chrome or Edge.');
+  const tested = test(ad).catch(e => say('W', 'test', e.message));
+  M = JSON.parse(new TextDecoder().decode(await get(FILES.manifest))); const E = M.engine; opened.then(async () => { const live = new Set([FILES.manifest, FILES.imports, E.wasm, M.base.u, M.shaders.u, ...Object.values(M.files).map(f => f.u)].map(u => new URL(u, location).href)); for (const r of await store.keys()) if (!live.has(r.url.replace(/packed\/\w+\//, ''))) store.delete(r) }).catch(() => { });
+  const all = E.size + M.base.s + M.shaders.s, got = {}, part = k => n => { got[k] = n; const s = Object.values(got).reduce((a, b) => a + b, 0); fill.style.width = 100 * s / all + '%'; sub.textContent = Site.lost ? 'The connection was lost. Trying again.' : `Fetching the game, ${Math.round(s / 1e6)} of ${Math.round(all / 1e6)} MB` };
+  let [wasm, base, sh, imp, folder] = await Promise.all([get(E.wasm, part('e')).then(unzip), get(M.base.u, part('b')).then(unzip), get(M.shaders.u, part('s')).then(unzip), get(FILES.imports).then(unzip), get(M.folder), new Promise((ok, no) => { const s = document.createElement('script'); s.src = E.js; s.onload = ok; s.onerror = no; document.head.append(s) })]);
+  if (Q.has('mem')) {      // which textures and buffers fill the memory of the graphics chip, printed after the test step "vram"
+    const D = GPUDevice.prototype, live = new Map, gone = new FinalizationRegistry(k => live.delete(k)), bpp = f => /^(bc[1-3]|bc[5-7]|astc-4x4|etc2-rgba8)/.test(f) ? (/^bc1/.test(f) ? .5 : 1) : /bc4/.test(f) ? .5 : /^astc-8x8/.test(f) ? .25 : /^r8|stencil8/.test(f) ? 1 : /^(rg8|r16|depth16)/.test(f) ? 2 : /^(rgba16|rg32)/.test(f) ? 8 : /^rgba32/.test(f) ? 16 : 4, cT = D.createTexture, cB = D.createBuffer, dT = GPUTexture.prototype.destroy, dB = GPUBuffer.prototype.destroy;
+    D.createTexture = function (d) { const r = cT.call(this, d), s = d.size, w = s.width ?? s[0], h = s.height ?? s[1] ?? 1, l = s.depthOrArrayLayers ?? s[2] ?? 1; const k = r.id_ = Symbol(); gone.register(r, k); live.set(k, { b: w * h * l * bpp(d.format) * (d.mipLevelCount > 1 ? 1.333 : 1) * (d.sampleCount || 1), n: `${(d.label || '').replace(/[0-9#]+/g, '')} ${w}x${h}x${l} ${d.format}` }); return r }; D.createBuffer = function (d) { if (d.size > 1.5e7) say('.', 'BIG buffer', (d.size / 1e6).toFixed(1), 'usage', d.usage, d.mappedAtCreation ? 'mapped' : ''); const r = cB.call(this, d); const k = r.id_ = Symbol(); gone.register(r, k); live.set(k, { b: d.size, n: 'buffer ' + (d.label || '').replace(/[0-9#]+/g, '') + ' usage ' + d.usage + (d.size > 2e6 ? ' of ' + (d.size / 1e6).toFixed(1) + ' MB' : ' small') }); return r };
+    GPUTexture.prototype.destroy = function () { live.delete(this.id_); return dT.call(this) }; GPUBuffer.prototype.destroy = function () { live.delete(this.id_); return dB.call(this) };
+    { const Qw = GPUQueue.prototype.writeBuffer; GPUQueue.prototype.writeBuffer = function (b, o, d, s, n) { if ((n ?? d.byteLength) > 1e7) say('.', 'WRITE', o, ((n ?? d.byteLength) / 1e6).toFixed(1)); return Qw.call(this, b, o, d, s, n) } }
+    window.MEM = () => { const use = {}, walk = (n, p) => { const b = n.bf; if (b && !ArrayBuffer.isView(b)) for (const k in b) walk(b[k], p + '/' + k); else { const z = b?.length || 0, k = p.split('/').slice(1, 4).join('/') + ' ' + p.split('.').pop(); (use[k] ||= [0, 0])[0] += z; use[k][1]++ } }; walk(F.node('/'), ''); let snd = 0; Promise.all([...sounds.values()]).then(l => say('.', 'MEM sounds', l.length, (l.reduce((q, b) => q + (b.byteLength || 0), 0) / 1e6).toFixed(1), 'MB')); Object.entries(use).sort((a, b) => b[1][0] - a[1][0]).slice(0, 14).forEach(([n, [b, c]]) => say('.', 'MEM files', (b / 1e6).toFixed(1), 'MB', c + 'x', n)); const s = {}; let all = 0; for (const { b, n } of live.values()) { (s[n] ||= [0, 0])[0] += b; s[n][1]++; all += b } say('.', 'MEM all', Math.round(all / 1e6), 'MB'); Object.entries(s).sort((a, b) => b[1][0] - a[1][0]).slice(0, 45).forEach(([n, [b, c]]) => say('.', 'MEM', (b / 1e6).toFixed(1), 'MB', c + 'x', n)) };
+  }
+  await tested; link = prepare(); link.small = Site.touch(); link.crew = +Q.get('crew') || (link.small ? 4 : 8); if (link.safari) { link.free = () => [1, 9, 9, link.crew >> 1][Site.loading];      // how many helpers may work ahead: one during play, half of them during the menu and the first films, all while an area loads
+     if (Q.has('pipes')) { const old = new Set(); link.note = (k, idle) => { if (!old.has(k)) { old.add(k); LOG.push((idle ? 'IDLE ' : 'PIPE ') + k) } } } else if (M.pipes && !Q.has('nolist')) get(M.pipes).then(unzip).then(b => { link.book(JSON.parse(new TextDecoder().decode(b))); let a = 'road'; try { a = localStorage.getItem('fs-area') || a } catch { } link.early(a) }).catch(e => say('W', 'pipes', e.message)) }
+  if (Q.has('took')) { const all = [0, 0, 0, 0]; link.took = (l, a, b, n) => { all[0]++; all[1] += a; all[2] += b; if (a + b > 1500 || Q.get('took') === '2' && !Site.loading) say('.', 'TOOK', l, a | 0, '+', b | 0, 'ms, open', n) }; setInterval(() => say('.', 'TOOK cores', navigator.hardwareConcurrency, 'all', all.map(x => x | 0).join(' '), 'open', link.open, 'loading', Site.loading), 10000) } link.bad = (l, m) => say('.', 'PRIMER', l, m); link.dead = () => { say('.', 'DEAD the graphics process of Safari is stuck, asked again', link.lost); if (TEST) return; try { const n = +(sessionStorage.getItem('fs-again') || 0); if (n > 2) return fail('Safari stopped drawing. Close other tabs and reload the page.'); sessionStorage.setItem('fs-again', n + 1) } catch { } running(false); location.reload() };      // what Safari has translated so far is kept, so the next start gets further
+  { const R = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (d) { const v = await R.call(this, d); packer ||= await Packer.open(v, Q.get('pack')); return v } }
+  if (Q.has('layouts')) { const o = GPUDevice.prototype.createBindGroupLayout, c = GPUDevice.prototype.createShaderModule; let n = 0; GPUDevice.prototype.createBindGroupLayout = function (d) { say('.', 'BGL', n++, d.label, JSON.stringify(d.entries)); return o.call(this, d) }; GPUDevice.prototype.createShaderModule = function (d) { let h = 0; for (let i = 0; i < d.code.length; i++) h = h * 31 + d.code.charCodeAt(i) | 0; say('.', 'MOD', d.label, d.code.length, h); return c.call(this, d) } }
+  if (Q.has('count')) {      // COUNT: which drawing steps use the most pictures and buffers
+    const D = GPUDevice.prototype, code = new WeakMap, wrap = (n, f) => { const o = D[n]; D[n] = function (d) { const r = o.call(this, d); f(r, d); return r } }, sum = new WeakMap, max = {};
+    let last = []; wrap('createShaderModule', (r, d) => { code.set(r, d.code); last = last.slice(-3).concat([d.label + ' ' + [...d.code.matchAll(/@group\((\d)\) *@binding\((\d+)\) *var *(\w+) *: *texture\w*/g)].filter(m => m[1] == 3).map(m => m[3]).join(' ')]) }); wrap('createBindGroupLayout', (r, d) => { const c = { t: 0, s: 0 }; for (const e of d.entries) if (e.visibility & 2) { if (e.texture) c.t += 1; if (e.buffer?.type?.includes('storage')) c.s++ } sum.set(r, c) }); wrap('createPipelineLayout', (r, d) => { const c = { t: 0, s: 0 }; for (const l of d.bindGroupLayouts) { const x = l && sum.get(l); if (x) { c.t += x.t; c.s += x.s } } sum.set(r, c); if (c.t > 42) say('.', 'COUNT layout', c.t, c.s, d.label, JSON.stringify(last.map(m => m.replace(/var|texture_/g, '')))) });
+    const see = (r, d) => { const c = sum.get(d.layout); if (!c || !d.fragment) return; const k = c.t + '/' + c.s; if (c.t > (Q.get("count") | 0) && !max[k]) { max[k] = 1; const w = code.get(d.fragment.module) || ''; say('.', 'COUNT pictures', c.t, 'buffers', c.s, d.label, [...w.matchAll(/@group\((\d)\) *@binding\((\d+)\) *var *(\w+) *: *texture\w*/g)].map(m => m[1] + ':' + m[3]).join(' ')) } }; wrap('createRenderPipeline', see); wrap('createRenderPipelineAsync', see);
+  }
+  if (TEST) { const R = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (d) { const v = await R.call(this, d); let n = 0; v.addEventListener('uncapturederror', e => { if (n++ < 12) say('GPUERR', e.error.message.slice(0, 500)) }); return v } }
+  const real = window.fetch; window.fetch = (u, o) => { const s = String(u.url || u); if (s.endsWith('engine.wasm')) { const r = new Response(wasm, { headers: { 'Content-Type': 'application/wasm', 'Content-Length': E.full } }); wasm = null; return Promise.resolve(r) } if (s.endsWith('game.pck')) { const r = new Response(base); base = null; return Promise.resolve(r) } return real(u, o) };
+  const args = []; if (TEST) args.push(...(Q.has('sound') ? [] : ['--audio-driver', 'Dummy']), '--', '--test', '--plan=' + Q.get('plan'), '--q=' + (Q.get('q') || 2), '--patient'); else if (Q.has('silent')) args.push('--audio-driver', 'Dummy');
+  const eng = new Engine({ executable: 'engine', mainPack: 'game.pck', renderingDriver: 'webgpu', canvas: $('#canvas'), canvasResizePolicy: 2, focusCanvas: true, args, fileSizes: { 'engine.wasm': E.full, 'game.pck': base.byteLength }, onPrint: (...a) => { say('.', ...a); if (window.MEM && /VRAM/.test(a[0])) MEM() }, onPrintError: (...a) => say('E', ...a), onPrintWarning: (...a) => say('W', ...a), onWebGPUDeviceLost: (r, m) => { say('LOST', r, m); front.isConnected || document.body.append(front); front.style.opacity = 1; fail('The graphics were interrupted. Reload the page to continue from your last save.') } });
+  addEventListener('godot-before-callmain', () => { F = eng.h; F.gone = link.gone; const I = JSON.parse(new TextDecoder().decode(imp)), enc = new TextEncoder(); for (const p in I) write(p, enc.encode(I[p])); shaders(sh); imp = sh = folder = null });
+  await eng.preloadFile(folder, 'game.shaders.pck');
+  const start = async () => { began = true; running(true); go.style.display = 'none'; bar.style.display = 'none'; sub.textContent = 'Opening'; try { await eng.startGame(); say('.', 'STARTED') } catch (x) { say('FAIL', x?.stack || x); return fail('The game could not start. Close other tabs and reload the page.') } if (TEST) Site.started(); $('#canvas').focus() };
+  const early = [ogg('music', 'menu_01'), ogg('music', 'menu_02'), ogg('music', 'elegy'), ...Object.keys(M.files).filter(p => /\/voice\/a1_(pro|open)_/.test(p))]; addEventListener('godot-before-callmain', () => setTimeout(async () => { await Promise.all(early.map(kept)); if (!TEST) { await pool(2, M.art, p => get(M.files[p].u).then(() => { })); pool(2, M.sounds, kept) } }, 0));
+  if (TEST) return start();
+  bar.style.display = 'none'; let again = 0; try { again = +(sessionStorage.getItem('fs-again') || 0) } catch { } sub.textContent = again ? 'Safari stopped drawing, so the page started again. Go on with your last save.' : light ? 'The browser ran out of memory last time. The game now uses less.' : Site.touch() ? 'Best played with headphones' : 'Best played with headphones and a mouse'; go.style.display = 'block'; go.focus(); go.onclick = () => { if (!Q.has('silent')) audio.unlock(); start() };
+}
+main().catch(e => { say('FAIL', e?.stack || e); fail('The game could not be loaded. Check the connection and reload the page.') });
