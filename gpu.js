@@ -17,7 +17,7 @@ export function prepare() {
   Q.submit = function (l) { submit.call(this, l); tick++; while (leave.length && leave[0][0] + 8 < tick) leave.shift()[1].destroy() };
   const gone = o => { if (o instanceof GPUBuffer) leave.push([tick, o]); else if (o instanceof GPUTexture && uses.has(o)) { const n = uses.get(o) - 1; uses.set(o, n); if (!n) leave.push([tick, o]) } };
   const link = { next: null, now: null, real: new WeakSet(), gone }, see = GPUTexture.prototype.createView, fill = E.copyBufferToTexture;
-  GPUTexture.prototype.createView = function (d) { if (d && link.real.has(this)) { d = { ...d }; delete d.mipLevelCount } return see.call(this, d) };
+  GPUTexture.prototype.createView = function (d) { if (d && link.real.has(this)) { d = { ...d }; delete d.mipLevelCount; if (d.format) d.format = this.format + (d.format.endsWith('-srgb') ? '-srgb' : '') } return see.call(this, d) };
   E.copyBufferToTexture = function (a, b, s) { if (link.real.has(b.texture)) return; return fill.call(this, a, b, s) };
   D.createTexture = function (d) {
     const s = size(d), key = s.join() + ',' + d.mipLevelCount;
