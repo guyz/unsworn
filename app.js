@@ -1,6 +1,6 @@
 // Loads the game in the browser. The engine asks for the files of one area at a time (see src/core/web.gd); this page fetches them, turns the
 // pictures into the format of the graphics chip, puts them into the engine's file system and takes them out again as soon as they are loaded.
-import { Packer } from './tex.js?v=31ea14de'; import { Sound } from './sound.js?v=31ea14de'; import { prepare } from './gpu.js?v=31ea14de'; import { inflate } from './inflate.js?v=31ea14de';
+import { Packer } from './tex.js?v=89919ccd'; import { Sound } from './sound.js?v=89919ccd'; import { prepare } from './gpu.js?v=89919ccd'; import { inflate } from './inflate.js?v=89919ccd';
 const $ = s => document.querySelector(s), sub = $('#sub'), bar = $('#bar'), fill = $('#bar i'), go = $('#go'), front = $('#front'), Q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
 const TEST = Q.has('plan'), KEEP = matchMedia('(pointer: coarse)').matches || Q.has('touch'); window.LOG = []; const t0 = performance.now(), say = (k, ...a) => { if (TEST) LOG.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + k + ' ' + a.map(String).join(' ')); else if (k !== '.') console.warn(...a) };
 Error.stackTraceLimit = 90; addEventListener('error', e => { say('JSERR', e.message, (e.error?.stack || '').slice(0, 9000)); trip.bad('error', e.message); if (!TEST && Site.loading) setTimeout(() => performance.now() - drawn > 2500 && anew('an error: ' + e.message), 3000) });      // an error inside the engine ends its pictures for good
@@ -186,6 +186,8 @@ const Site = window.Site = {
   // Where the player is, for the case that the phone closes the page: the hero of the running game, and since when.
   live(who) { try { who ? localStorage.setItem('fs-live', JSON.stringify([who, Date.now()])) : localStorage.removeItem('fs-live') } catch { } },
   again() { const w = back; back = ''; return w },
+  keep(name, text) { try { localStorage.setItem('fs-save:' + name, text) } catch { } },      // a copy of the saved game that is written at once
+  kept(name) { try { return localStorage.getItem('fs-save:' + name) || '' } catch { return '' } },
   list: ids => JSON.stringify([...new Set(ids.split(',').flatMap(a => M.areas[a] || M.areas[a.split('#')[0]] || []))].sort((a, b) => /glb|res/.test(a.slice(-3)) - /glb|res/.test(b.slice(-3)))),
   tune_play: (i, n, t, g) => { if (M.files[ogg('music', n)]) audio.tune_play(i, n, t, g) }, tune_to: (i, t, g, s, e) => audio.tune_to(i, t, g, s, e), tune_load: n => { if (M.files[ogg('music', n)]) audio.tune_load(n) }, tune_clock: () => audio.tune_clock(), tune_want: l => { pool(2, JSON.parse(l).map(n => ogg('music', n)).filter(p => M.files[p]), p => kept(p).catch(() => { })) }, ambience: n => audio.ambience(n), hush: () => audio.hush(), volume: (b, v) => audio.volume(b, v), duck: (d, h, b) => audio.duck(d, h, b),
   // The game names the lines that can be spoken next: those of the area, of the open quests and of a talk that begins. Only the last 150 stay in memory.
