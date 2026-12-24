@@ -1,6 +1,6 @@
 // Loads the game in the browser. The engine asks for the files of one area at a time (see src/core/web.gd); this page fetches them, turns the
 // pictures into the format of the graphics chip, puts them into the engine's file system and takes them out again as soon as they are loaded.
-import { Packer } from './tex.js?v=06d6cfb3'; import { Sound } from './sound.js?v=06d6cfb3'; import { prepare } from './gpu.js?v=06d6cfb3'; import { inflate } from './inflate.js?v=06d6cfb3';
+import { Packer } from './tex.js?v=31ea14de'; import { Sound } from './sound.js?v=31ea14de'; import { prepare } from './gpu.js?v=31ea14de'; import { inflate } from './inflate.js?v=31ea14de';
 const $ = s => document.querySelector(s), sub = $('#sub'), bar = $('#bar'), fill = $('#bar i'), go = $('#go'), front = $('#front'), Q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
 const TEST = Q.has('plan'), KEEP = matchMedia('(pointer: coarse)').matches || Q.has('touch'); window.LOG = []; const t0 = performance.now(), say = (k, ...a) => { if (TEST) LOG.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + k + ' ' + a.map(String).join(' ')); else if (k !== '.') console.warn(...a) };
 Error.stackTraceLimit = 90; addEventListener('error', e => { say('JSERR', e.message, (e.error?.stack || '').slice(0, 9000)); trip.bad('error', e.message); if (!TEST && Site.loading) setTimeout(() => performance.now() - drawn > 2500 && anew('an error: ' + e.message), 3000) });      // an error inside the engine ends its pictures for good
@@ -82,7 +82,7 @@ function pieces(info, calls, rest) {
   WebAssembly.instantiateStreaming = async (src, imp) => {
     WebAssembly.instantiateStreaming = go; const m = imp[info.module], stop = m[info.name];
     imp = { ...imp, [info.module]: { ...m, [info.name]: (...a) => { const n = X?.$n.value; if (!n) return stop(...a); X.$n.value = 0; n > 0 ? find(1, n - 1) : find(0, -1 - n) } } };
-    const r = await go.call(WebAssembly, src, imp); X = r.instance.exports; const big = +(Q.get('heap') ?? (KEEP ? 480 : 0)); if (big) try { const m = Object.values(X).find(x => x instanceof WebAssembly.Memory), n = big * 16 - m.buffer.byteLength / 65536; if (n > 0) m.grow(n) } catch (e) { say('W', 'memory', e.message) }
+    const r = await go.call(WebAssembly, src, imp); X = r.instance.exports; for (const big of Q.has('heap') ? [+Q.get('heap')] : KEEP ? [640, 480] : []) try { const m = Object.values(X).find(x => x instanceof WebAssembly.Memory), n = big * 16 - m.buffer.byteLength / 65536; if (n > 0) m.grow(n); break } catch (e) { say('W', 'memory', big, e.message) }
     // All the memory the largest area needs, at once and while there is next to nothing in it: a phone copies the whole of it whenever it grows, and then has it twice. What is not used costs nothing.
     const A = X.$t, B = X.$c, P = WebAssembly.Table.prototype, get = P.get, known = [new Uint8Array(n0), new Uint8Array(n1)];
     find = (w, i) => {
