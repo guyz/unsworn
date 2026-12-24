@@ -52,7 +52,15 @@ export class Sound {
     if (n === this.air) return; this.air = n; const o = this.wind; this.wind = null; if (o) { this.fade(o.gain, null, lin(-50), 0.8); o.src.stop(this.ctx.currentTime + 0.85) }
     if (!n) return; const [b] = await Promise.all([this.load('sfx', n).then(x => this.ctx.decodeAudioData(x)), new Promise(r => setTimeout(r, 800))]).catch(e => { this.log('ambience', n, e.message); return [] }); if (!b || this.air !== n) return;
     const src = new AudioBufferSourceNode(this.ctx, { buffer: b, loop: true }), gain = new GainNode(this.ctx, { gain: 0 }); src.connect(gain); gain.connect(this.bus.Ambience); src.start(); this.fade(gain, lin(-50), 1, 1.5); this.wind = { src, gain } }) }
-  voice(id) { this.hush(); const k = ++this.said; this.later(async () => { const b = await this.load('voice', id).then(x => this.ctx.decodeAudioData(x)).catch(e => this.log('voice', id, e.message)); if (!b || k !== this.said) return; const s = this.talk = new AudioBufferSourceNode(this.ctx, { buffer: b }); s.connect(this.bus.Voice); s.start() }) }
+  // A spoken line, ready to start at its first word. The next ones are unpacked before their turn (soon), because on a phone that takes long enough to hear. The last ten are kept.
+  word(id) {
+    const w = this.words ||= new Map(); if (w.has(id)) { const p = w.get(id); w.delete(id); w.set(id, p); return p }
+    const p = this.load('voice', id).then(x => this.ctx.decodeAudioData(x)).then(b => { const a = b.getChannelData(0); let top = 0, i = 0; for (let j = 0; j < a.length; j += 4) top = Math.max(top, Math.abs(a[j])); const low = Math.max(0.006, top * 0.05); while (i < a.length && Math.abs(a[i]) < low) i++; return { b, at: i < a.length ? Math.max(0, i / b.sampleRate - 0.03) : 0 } });
+    w.set(id, p); p.catch(() => w.delete(id)); if (w.size > 10) w.delete(w.keys().next().value); return p;
+  }
+  soon(ids) { if (this.ctx) for (const id of ids) this.word(id).catch(() => { }) }
+  heard() { return !this.ctx || this.ctx.state !== 'running' || !!this.on && performance.now() >= this.on }      // has the line that was asked for last begun? The text waits for it, also for the way to wireless headphones
+  voice(id) { this.hush(); const k = ++this.said, t = performance.now(); this.on = 0; this.later(async () => { const w = await this.word(id).catch(e => this.log('voice', id, e?.message)); if (k !== this.said) return; this.on = 1; if (!w) return; this.on = performance.now() + 1000 * Math.min(0.35, this.ctx.outputLatency || 0); const s = this.talk = new AudioBufferSourceNode(this.ctx, { buffer: w.b }); s.connect(this.bus.Voice); s.start(0, w.at); (this.took ||= []).push([id, Math.round(performance.now() - t), Math.round(w.at * 1000)]); if (this.took.length > 40) this.took.shift() }) }
   hush() { this.said++; try { this.talk?.stop() } catch { } this.talk = null }
   pause(on) { const c = this.ctx; if (!c) return; if (on) c.suspend(); else c.resume() }
 }
