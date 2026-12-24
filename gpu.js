@@ -1,8 +1,16 @@
-// Six things about the graphics that have to be arranged before the engine starts.
+// An iPhone allows 8 storage buffers and 44 pictures in one drawing step. For everything that is lit the engine lists 10 buffers, and for things one can see through up to 45 pictures.
+// Two of these buffers (16, 18) and sixteen of the pictures (14, 512 to 526) are for light that is baked into a scene. No shader of this game reads them. The phone refuses a step because
+// of its list alone, and one refused step is enough that nothing is drawn any more: the loading picture stayed for good while the game ran behind it. That was the stop on the iPhone.
+// So where the limits are that tight these are listed as "read by nobody". l: the true limits of the graphics chip. The function is also used in the helpers, as text.
+const fewer = (l, d) => { if (l.maxStorageBuffersPerShaderStage >= 10 && l.maxSampledTexturesPerShaderStage >= 48) return d; const list = [...d.entries], at = new Map(list.map(e => [e.binding, e])), none = n => { const s = new Set(n); return { ...d, entries: list.map(e => s.has(e.binding) ? { ...e, visibility: 0 } : e) } };
+  if ([6, 8, 10, 12, 16, 18, 24].every(n => /storage/.test(at.get(n)?.buffer?.type || '') && at.get(n).visibility === 2)) return none([16, 18]);
+  const baked = [14, ...Array.from({ length: 15 }, (_, i) => 512 + i)]; return [8, 10, 12, ...baked].every(n => at.get(n)?.texture && at.get(n).visibility === 2) ? none(baked) : d };
+// Things about the graphics that have to be arranged before the engine starts.
 export function prepare() {
   const D = GPUDevice.prototype, E = GPUCommandEncoder.prototype;
   // 1. Safari allows 44 pictures in one drawing step. The engine asks for 48 before it starts its full renderer, and no step of this game uses more than 44.
   const L = Object.getOwnPropertyDescriptor(D, 'limits'); Object.defineProperty(D, 'limits', { configurable: true, get() { const l = L.get.call(this); return new Proxy(l, { get: (t, k) => k === 'maxSampledTexturesPerShaderStage' ? Math.max(48, t[k]) : t[k] }) } });
+  { const f = D.createBindGroupLayout; D.createBindGroupLayout = function (d) { return f.call(this, fewer(L.get.call(this), d)) } }
   // 2. The engine reads every colour picture in two ways, with and without the sRGB curve. For BC7 and ASTC it makes a second copy for that.
   //    One picture can serve both, so the request for the copy gets the original, and copying the original onto itself is left out.
   // 3. For steps that read and write the same picture it makes a helper picture per step, filled right before the step runs. Steps run one after
@@ -92,8 +100,8 @@ export function prepare() {
     { const f = D.createPipelineLayout; D.createPipelineLayout = function (d) { const l = [...d.bindGroupLayouts].map(x => x ? plan.get(x) : null); if (l.includes(undefined)) { const r = f.call(this, d); parts.set(r, [...d.bindGroupLayouts]); return r }
         const k = l.map(x => x ? x.n : 0).join(); let w = whole_.get(k); if (!w) whole_.set(k, w = { t: JSON.stringify(l.map(x => x && x.t)), on: new WeakMap() }); let r = w.on.get(this); if (!r) { r = f.call(this, d); w.on.set(this, r); plan.set(r, w.t); parts.set(r, [...d.bindGroupLayouts]) } return r } }
     const helper = `${primer}
-let dev, prime; const lay = new Map(), group = new Map();
-      const G = t => { if (!t) return null; let g = group.get(t); if (!g) group.set(t, g = dev.createBindGroupLayout({ entries: JSON.parse(t) })); return g };
+let dev, prime; const lay = new Map(), group = new Map(), fewer = ${fewer};
+      const G = t => { if (!t) return null; let g = group.get(t); if (!g) group.set(t, g = dev.createBindGroupLayout(fewer(dev.limits, { entries: JSON.parse(t) }))); return g };
       const L = t => { let l = lay.get(t); if (!l) lay.set(t, l = dev.createPipelineLayout({ bindGroupLayouts: JSON.parse(t).map(G) })); return l };
       onmessage = async e => { const [id, k, d, l, code] = e.data; if (id < 0) { dev?.destroy(); return close() }
         if (!id) { try { const a = await navigator.gpu.requestAdapter(k); dev = await a.requestDevice(d); prime = primer(dev); postMessage(0) } catch (x) { postMessage(-1) } return }
