@@ -190,6 +190,13 @@ export class Packer {
       back.mapAsync(1).then(() => { const b = back.getMappedRange().slice(0); back.destroy(); return keep(b) }).catch(() => { }).then(() => this.waiting--) }
     return t;
   }
+  // raw: an unpacked picture with all its sizes on the graphics chip. It is packed into t, which has the packed format and the same sizes.
+  squeeze(raw, t, n, alpha, submit) {
+    const d = this.dev, S = Packer.sizes(raw.width, raw.height, 0), out = d.createBuffer({ size: S.bytes, usage: 128 | 4 }), trash = [out], e = d.createCommandEncoder(), c = e.beginComputePass(); c.setPipeline(this.packing);
+    for (let i = 0; i < n; i++) { const s = S.l[i], u = d.createBuffer({ size: 32, usage: 64 | 8 }); trash.push(u); d.queue.writeBuffer(u, 0, new Uint32Array([s.w, s.h, s.bw, s.base, alpha ? 1 : 0, 0, s.row]));
+      c.setBindGroup(0, d.createBindGroup({ layout: this.packing.getBindGroupLayout(0), entries: [{ binding: 0, resource: raw.createView({ baseMipLevel: i, mipLevelCount: 1 }) }, { binding: 1, resource: { buffer: out } }, { binding: 2, resource: { buffer: u } }, { binding: 3, resource: { buffer: this.tab } }] })); c.dispatchWorkgroups(Math.ceil(s.bw / 8), Math.ceil(s.bh / 8)) }
+    c.end(); for (let i = 0; i < n; i++) { const s = S.l[i]; e.copyBufferToTexture({ buffer: out, offset: s.base * 16, bytesPerRow: s.row * 16, rowsPerImage: s.bh }, { texture: t, mipLevel: i }, [s.bw * 4, s.bh * 4, 1]) } submit.call(d.queue, [e.finish()]); trash.forEach(x => x.destroy());
+  }
   unpack(bytes, w, h, skip) {      // a picture kept from an earlier visit
     const d = this.dev, S = Packer.sizes(w, h, skip); if (bytes.byteLength !== S.bytes) return null; const b = d.createBuffer({ size: S.bytes, usage: 4, mappedAtCreation: true }); new Uint8Array(b.getMappedRange()).set(new Uint8Array(bytes)); b.unmap(); const e = d.createCommandEncoder(), t = this.texture(S, skip, e, b); d.queue.submit([e.finish()]); b.destroy(); return t;
   }

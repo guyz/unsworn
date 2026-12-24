@@ -32,6 +32,20 @@ export function prepare() {
     return make.call(this, d);
   };
   D.createBindGroup = function (d) { turn.clear(); return group.call(this, d) };
+  // 8. The pictures of the interface come out of the engine's own files unpacked, four times as large as they have to be. While the game loads one of them it sets
+  //    link.flat (2: with transparency), and the engine gets a packed picture instead. What the engine fills in goes to an unpacked helper, which is packed on the
+  //    graphics chip right after that order was sent, and then given back.
+  const flat = new WeakMap(), filled = new WeakMap(), sent_ = new WeakMap(), end = E.finish, put = Q.writeTexture; link.flat = 0; link.packer = null;
+  const squeeze = t => { const f = flat.get(t); if (!f?.raw) return; const raw = f.raw; f.raw = null; f.open = true; link.packer.squeeze(raw, t, f.n, f.alpha, submit); f.open = false; raw.destroy() };
+  const fill2 = function (b) { const f = flat.get(b.texture); if (!f || f.open) return b; if (!f.raw) return null; return { ...b, texture: f.raw } };
+  { const o = D.createTexture; D.createTexture = function (d) { const s = size(d), P = link.packer, n = d.mipLevelCount || 1;
+      if (!link.flat || !P || d.format !== 'rgba8unorm' || d.usage & 16 || s[2] > 1 || s[0] % 4 || s[1] % 4 || s[0] * s[1] < 60000 || (d.sampleCount || 1) > 1) return o.call(this, d);
+      const raw = make.call(this, { size: s, format: 'rgba8unorm', mipLevelCount: n, usage: 6 }), t = make.call(this, { size: s, format: P.format, mipLevelCount: n, usage: 7, viewFormats: [P.format + '-srgb'], label: 'flat' }); flat.set(t, { raw, n, alpha: link.flat > 1 }); return use(t) } }
+  { const o = GPUTexture.prototype.createView; GPUTexture.prototype.createView = function (d) { if (flat.has(this) && d) d = { ...d, format: link.packer.format + (/srgb/.test(d.format || '') ? '-srgb' : ''), usage: 4 }; return o.call(this, d) } }
+  { const o = E.copyBufferToTexture; E.copyBufferToTexture = function (a, b, s) { const c = fill2(b); if (!c) return; if (c !== b) { let l = filled.get(this); if (!l) filled.set(this, l = new Set()); l.add(b.texture) } return o.call(this, a, c, s) } }
+  E.finish = function (d) { const c = end.call(this, d), l = filled.get(this); if (l) sent_.set(c, l); return c };
+  Q.writeTexture = function (a, ...r) { const c = fill2(a); if (!c) return; put.call(this, c, ...r); if (c !== a) { const f = flat.get(a.texture); f.got = (f.got || 0) + 1; if (f.got >= f.n) squeeze(a.texture) } };
+  { const o = Q.submit; Q.submit = function (l) { l = [...l]; o.call(this, l); for (const c of l) { const w = sent_.get(c); if (w) for (const t of w) squeeze(t) } } }
   E.copyTextureToTexture = function (a, b, s) { if (a.texture === b.texture && (a.mipLevel ?? 0) === (b.mipLevel ?? 0)) return; return copy.call(this, a, b, s) };
   // 6. Safari refuses a drawing step that is given a constant its program never reaches, and then shows no new picture at all. Those are left out.
   //    For the large programs the build lists them (shaders.py), the small ones are searched here.
@@ -70,8 +84,11 @@ export function prepare() {
     // Every worker has a translation queue of its own in Safari, and the system remembers what it has translated. So a few workers make each new shader
     // first, side by side, and throw it away. When the page makes the same one after that, it is ready at once. Without workers it only takes longer.
     const team = [], jobs = [], early = [], made = new Map(), sent = new Map(), plan = new WeakMap(), parts = new WeakMap(), prime = new WeakMap(); let ticket = 0;
-    { const f = D.createBindGroupLayout; D.createBindGroupLayout = function (d) { const r = f.call(this, d); plan.set(r, JSON.stringify([...d.entries])); return r } }
-    { const f = D.createPipelineLayout; D.createPipelineLayout = function (d) { const r = f.call(this, d), l = [...d.bindGroupLayouts].map(x => x ? plan.get(x) : null); if (!l.includes(undefined)) plan.set(r, JSON.stringify(l)); parts.set(r, [...d.bindGroupLayouts]); return r } }
+    // The engine makes 1500 layouts, but only a few dozen different ones. Each text is up to 48 KB, so every text is kept once: 70 MB less.
+    const texts = new Map(), whole_ = new Map();
+    { const f = D.createBindGroupLayout; D.createBindGroupLayout = function (d) { const r = f.call(this, d), t = JSON.stringify([...d.entries]); let w = texts.get(t); if (!w) texts.set(t, w = { t, n: texts.size + 1 }); plan.set(r, w); return r } }
+    { const f = D.createPipelineLayout; D.createPipelineLayout = function (d) { const r = f.call(this, d), l = [...d.bindGroupLayouts].map(x => x ? plan.get(x) : null);
+        if (!l.includes(undefined)) { const k = l.map(x => x ? x.n : 0).join(); let w = whole_.get(k); if (!w) whole_.set(k, w = JSON.stringify(l.map(x => x && x.t))); plan.set(r, w) } parts.set(r, [...d.bindGroupLayouts]); return r } }
     const helper = `${primer}
 let dev, prime; const lay = new Map(), group = new Map();
       const G = t => { if (!t) return null; let g = group.get(t); if (!g) group.set(t, g = dev.createBindGroupLayout({ entries: JSON.parse(t) })); return g };
