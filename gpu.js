@@ -52,21 +52,21 @@ export function prepare() {
     B.getMappedRange = function (at = 0, n) { const m = own.get(this); if (!m) return range.call(this, at, n); const a = new ArrayBuffer(n ?? this.size - at); m[1].push([at, a]); return a };
     B.unmap = function () { const m = own.get(this); if (!m) return close.call(this); own.delete(this); for (const [at, a] of m[1]) m[0].writeBuffer(this, at, a) };
     // the text itself is put together when it is needed (app.js) and not kept: all of them would be 250 MB
-    class Text { constructor(dev, d) { this.dev = dev; this.d = window.COLD ? { label: d.label, get code() { return window.COLD(d.code) } } : d; this.label = d.label || '' } get real() { return text.call(this.dev, this.d) } getCompilationInfo() { return this.real.getCompilationInfo() } }
+    class Text { constructor(dev, d) { this.dev = dev; this.d = window.COLD ? { label: d.label, id: d.id, get code() { return window.COLD(d.code) } } : d; this.label = d.label || ''; this.gen = d.gen ?? /draw_call\.[su]c_packed/.test(d.code) } get real() { return text.call(this.dev, this.d) } getCompilationInfo() { return this.real.getCompilationInfo() } }
     D.createShaderModule = function (d) { return new Text(this, d) };
     const whole = d => { const m = new Map(), f = s => { if (!(s?.module instanceof Text)) return s; if (!m.has(s.module)) m.set(s.module, s.module.real); return { ...s, module: m.get(s.module) } }; return { ...d, ...(d.vertex && { vertex: f(d.vertex) }), ...(d.fragment && { fragment: f(d.fragment) }), ...(d.compute && { compute: f(d.compute) }) } };
-    // It happens that Safari never answers a request. After 40 seconds the page asks again, up to four times. "lost" counts them.
+    // It happens that Safari never answers a request. After 75 seconds the page asks again, up to four times. "lost" counts them.
     // The texts of finished shaders stay in memory until Safari tidies up, 700 MB of them. It does so when a script has asked for much memory since the last time.
     // So every few shaders the page hands a large block from one owner to the next, which counts as asking for it again. Nothing was ever written into it, so it takes
     // no memory. New blocks do: they are filled with zeros when their place was used before, and that took 700 MB for a moment, more than a phone gives.
     let since = 0, big = null; try { big = new ArrayBuffer(1 << 27) } catch (e) { } const tidy = link.tidy = now => { if (now || ++since >= (link.small ? 12 : 40)) { since = 0; try { if (big?.transfer) for (let i = 0; i < 6; i++) big = big.transfer(); else for (let i = 0; i < 4; i++) new ArrayBuffer(1 << 27, { maxByteLength: 1 << 27 }) } catch (e) { } } };
     link.lost = 0; const run = job => { on++; let over = false; const free = () => { if (over) return false; over = true; clearTimeout(t); on--; return true };
-      const t = setTimeout(() => { if (!free()) return; link.lost++; if (job.done) return next(); if ((job.n = (job.n || 0) + 1) < 4) line.unshift(job); else { job.done = true; link.open--; job.no(new Error('no answer')) } next() }, 40000);
+      const t = setTimeout(() => { if (!free()) return; link.lost++; if (job.done) return next(); if ((job.n = (job.n || 0) + 1) < 4) line.unshift(job); else { job.done = true; link.open--; job.no(new Error('no answer')) } next() }, 75000);
       const end = f => x => { if (!job.done) { job.done = true; link.open--; link.last = performance.now(); f(x); tidy() } if (free()) next() }; let p; try { p = job.go() } catch (e) { p = Promise.reject(e) } p.then(end(job.ok), end(job.no)) };
     const next = () => { while (on < 3 && line.length) run(line.shift()) };
-    // When Safari's graphics process gives no answer to anything for 45 seconds, it is stuck for good. Then app.js starts the page again.
-    { const R = GPUAdapter.prototype.requestDevice; let asked = 0; GPUAdapter.prototype.requestDevice = function (d) { const p = R.call(this, d); if (d?.requiredFeatures) p.then(v => link.queue = v.queue) && p.then(v => setInterval(() => { const now = performance.now();
-        if (!asked) { if (link.open > 0 || link.ask) { asked = now; v.queue.onSubmittedWorkDone().then(() => { link.took?.('probe', performance.now() - asked, 0, link.open); asked = 0 }, () => { asked = 0 }) } } else if (now - asked > 45000 && !document.hidden) { const a = asked; setTimeout(() => { if (asked === a) { asked = now + 1e9; link.dead?.() } }, 3000) } }, 5000), () => 0); return p } }
+    // When Safari's graphics process gives no answer to anything for 70 seconds, it is stuck for good. Then app.js starts the page again.
+    { const R = GPUAdapter.prototype.requestDevice; let asked = 0, still = 0, beat = 0; GPUAdapter.prototype.requestDevice = function (d) { const p = R.call(this, d); if (d?.requiredFeatures) p.then(v => link.queue = v.queue) && p.then(v => setInterval(() => { const now = performance.now(), slept = now - beat > 9000 || document.hidden; beat = now; if (slept) still = 0; else if (asked) still++;      // time in which the page was away does not count
+        if (!asked) { if (link.open > 0 || link.ask) { asked = now; still = 0; v.queue.onSubmittedWorkDone().then(() => { link.took?.('probe', performance.now() - asked, 0, link.open); asked = 0 }, () => { asked = 0 }) } } else if (still > 14) { asked = 0; still = 0; link.dead?.() } }, 5000), () => 0); return p } }
     // Every worker has a translation queue of its own in Safari, and the system remembers what it has translated. So a few workers make each new shader
     // first, side by side, and throw it away. When the page makes the same one after that, it is ready at once. Without workers it only takes longer.
     const team = [], jobs = [], early = [], made = new Map(), sent = new Map(), plan = new WeakMap(), parts = new WeakMap(), prime = new WeakMap(); let ticket = 0;
@@ -90,18 +90,19 @@ let dev, prime; const lay = new Map(), group = new Map();
         while (w.ready && w.busy < 2 && (jobs.length || wants(w) && (w.busy < 1 || link.free() > 2))) { if (w.n >= (link.small ? 20 : 40)) { if (!w.busy) { rest(w); w.begin() } break }
           const j = (link.free() < 2 ? jobs.pop() : jobs.shift()) || early.shift();      // during play the newest wish comes first: it is what the player looks at
           if (!j.go && made.has(j.key)) continue; w.busy++; w.n++; if (!made.has(j.key)) made.set(j.key, []);
-          const go = () => { const l = made.get(j.key); made.set(j.key, 2); j.go?.(); if (Array.isArray(l)) for (const f of l) f() }; sent.set(j.id, [w, go]); setTimeout(() => { if (sent.has(j.id)) { link.lost++; rest(w); hand() } }, 40000);
+          const go = () => { const l = made.get(j.key); made.set(j.key, 2); j.go?.(); if (Array.isArray(l)) for (const f of l) f() }; sent.set(j.id, [w, go]); setTimeout(() => { if (sent.has(j.id)) { link.lost++; rest(w); hand() } }, 75000);
           try { w.it.postMessage(j.say()) } catch (e) { sent.delete(j.id); w.busy--; go() } }
         if (w.busy || jobs.length || wants(w)) { clearTimeout(w.idle); w.idle = 0 } else if (w.n) w.idle ||= setTimeout(() => { w.idle = 0; if (!w.busy) rest(w) }, 3000) }
       if (!team.some(w => w.ok)) while (jobs.length) jobs.shift().go() };
-    let pages = null;      // the lists as JSON. They are only read when an area begins, because they take 20 MB when they are open
-    link.early = area => { early.length = 0; if (!pages) return; const book = JSON.parse(new TextDecoder().decode(pages)), word = x => x < 0 ? book.words[-1 - x] : x;      // a number of the table of texts, or a short text itself
+    const sum = s => { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677) } return (b >>> 0) * 4294967296 + (a >>> 0) };      // a step's description is long. The page remembers this number instead
+    let pages = null, near = [];      // near: the steps of this area. pages: the lists as JSON. They are only read when an area begins, because they take 20 MB when they are open
+    link.early = area => { early.length = 0; near = []; if (!pages) return; const book = JSON.parse(new TextDecoder().decode(pages)), word = x => x < 0 ? book.words[-1 - x] : x;      // a number of the table of texts, or a short text itself
       const own = area.split('#')[0], all = (b, a) => b?.[a] || b?.[a.split('#')[0]] || [], took = new Set();
       // first what this kind of device asked for in this area, then the rest of the area, then the areas next to it, which one helper prepares during play
       const want = [area, ...(book.near?.[own] || [])].flatMap((a, n) => [...all(link.small ? book.phone : book.pc, a), ...(n ? [] : all(book.areas, a))].map(i => [i, n > 0]));
-      for (const [i, far] of want) { if (took.has(i)) continue; took.add(i); const [k, cn, ln, cl] = book.steps[i], c = book.words[cn], l = book.words[ln], code = cl.map(word), key = `["${k}",${c},${JSON.stringify(l)},${JSON.stringify(code)}]`;
+      for (const [i, far] of want) { if (took.has(i)) continue; took.add(i); const [k, cn, ln, cl] = book.steps[i], c = book.words[cn], l = book.words[ln], code = cl.map(word), key = sum(`["${k}",${c},${JSON.stringify(l)},${JSON.stringify(code)}]`); if (!far) near.push(key);
         if (!made.has(key)) { const id = ++ticket; early.push({ id, key, far, say: () => [id, k, JSON.parse(c), l, code.map(x => typeof x === 'string' ? x : link.text(x)).map(window.COLD || (t => t))] }) } } hand() };
-    link.book = b => { pages = b };
+    link.book = b => { pages = b }; link.steps = () => { let n = 0; for (const k of near) if (made.get(k) === 2) n++; return [n, near.length] };      // how many steps of this area are ready
     const hire = d => { if (team.length) return; const n = Math.max(1, Math.min(link.crew || 4, navigator.hardwareConcurrency || 4)), want = { requiredFeatures: [...(d?.requiredFeatures || [])], requiredLimits: { ...(d?.requiredLimits || {}) } };
       try { const u = URL.createObjectURL(new Blob([helper], { type: 'text/javascript' })); for (let i = 0; i < n; i++) { const w = { busy: 0, n: 0, ready: false, begin() { const it = w.it = new Worker(u);
           it.onerror = () => { if (w.it === it) { w.ok = false; rest(w); hand() } };
@@ -110,20 +111,28 @@ let dev, prime; const lay = new Map(), group = new Map();
     { const R = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = function (d) { const p = R.call(this, d); if (d?.requiredFeatures) p.then(() => hire(d), () => 0); return p } }
     // Now and then the engine wants a drawing step for objects at once and does not wait for it. Then it gets a stand-in, and what is drawn with it is left out
     // until a helper is done with the shader: an effect appears a moment later the first time, instead of the whole game standing still.
-    const last = [], idle = /cpipe-prewarm:(Sdfgi|VoxelGi|GiShader|Gtao|ScreenSpaceContact)/; setInterval(() => { if (last.length && !link.open && !early.length && link.free() < 2) last.shift()() }, 700);
-    const stand = new WeakSet(), E = GPURenderPassEncoder.prototype, set = E.setPipeline; let skip = false;
-    E.setPipeline = function (p) { if (stand.has(p)) { skip = !p.real; if (!skip) set.call(this, p.real) } else { skip = false; set.call(this, p) } };
+    // The engine asks for every step twice: for a general version that reads its settings while it runs, and for the exact one as soon as something is drawn with it.
+    // It draws with the general one only until the exact one is there. General ones are the largest programs of all, four fifths of everything the engine asks for,
+    // so the page never makes them: they are stand-ins too, and for the short time until the exact one is ready the thing is not drawn. Should the exact one
+    // never come, the general one is made after three seconds.
+    const stand = new WeakSet(), E = GPURenderPassEncoder.prototype, set = E.setPipeline; let skip = false, fell = 0;
+    const late = p => { const t = performance.now(); if (!p.t) p.t = t; else if (t - p.t > 3000 && !link.open && t - link.last > 1500 && t - fell > 400) { fell = t; const f = p.make; p.make = null; link.fell?.(p.label); f().then(r => { p.real = r }, () => 0) } };
+    E.setPipeline = function (p) { if (stand.has(p)) { skip = !p.real; if (!skip) set.call(this, p.real); else if (p.make) late(p) } else { skip = false; set.call(this, p) } };
+    // Steps that calculate (light, mist, bones) are made when they are used for the first time. The engine asks for 127 of them and uses a third.
+    { const C = GPUComputePassEncoder.prototype, put = C.setPipeline; C.setPipeline = function (p) { if (stand.has(p)) { if (!p.real) { const t = performance.now(); p.real = p.make(); p.make = null; link.used?.(p.key) } p = p.real } put.call(this, p) } }
     for (const k of ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']) { const f = E[k]; E[k] = function (...a) { if (!skip) f.apply(this, a) } }
+    const describe = (k, d) => { const texts = [], at = new Map(), f = s => { if (!s) return s; if (!at.has(s.module)) { at.set(s.module, texts.length); texts.push(s.module.d) } return { ...s, module: at.get(s.module) } }, c = { ...d }; delete c.layout; delete c.label; for (const x of ['vertex', 'fragment', 'compute']) if (d[x]) c[x] = f(d[x]);
+      return { c, texts, name: JSON.stringify([k + 'Async', c, plan.get(d.layout), texts.map(x => x.id ?? x.code)]) } };
     for (const k of ['createRenderPipeline', 'createComputePipeline']) {
-      const now = D[k], later = D[k + 'Async']; D[k] = function (d) { if (!team.some(w => w.ok) || !/SceneForward/.test(d.label) || !d.fragment?.targets?.length) return now.call(this, whole(d));
+      const now = D[k], later = D[k + 'Async']; D[k] = function (d) { if (d.compute) return own(d) ? now.call(this, whole(d)) : calc(this, d); if (d.vertex.module.gen || d.fragment?.module.gen) return general(this, d); if (!team.some(w => w.ok) || !/SceneForward/.test(d.label) || !d.fragment?.targets?.length) return now.call(this, whole(d));
         const p = { real: null }; stand.add(p); this[k + 'Async'](d).then(r => { p.real = r }, () => { p.real = now.call(this, whole(d)) }); return p };
-      // The engine also asks for steps in case the game needs them one day. Five kinds belong to effects this game does not have (indirect light and the like).
-      // They wait until nothing else is left to do.
-      D[k + 'Async'] = function (d) { return link.note || !idle.test(d.label) ? ask.call(this, d) : new Promise((ok, no) => last.push(() => ask.call(this, d).then(ok, no))) };
+      const own = d => typeof d.layout === 'string';      // the page's own small programs (tex.js, app.js)
+      const general = (dev, d) => { const p = { real: null, label: d.label, make: () => later.call(dev, whole(d)) }; stand.add(p); return p };
+      const calc = (dev, d) => { const p = { real: null, label: d.label, key: link.used ? describe(k, d).name : 0, make: () => now.call(dev, whole(d)) }; stand.add(p); return p };
+      D[k + 'Async'] = function (d) { return d.compute ? own(d) ? later.call(this, whole(d)) : Promise.resolve(calc(this, d)) : d.vertex.module.gen || d.fragment?.module.gen ? Promise.resolve(general(this, d)) : ask.call(this, d) };
       const ask = function (d) { if (!link.open++) link.since = performance.now(); link.last ||= performance.now(); const sn = ++link.asked; link.todo.add(sn);
-        const all = new Promise((ok, no) => { const go = () => { line.push({ go: async () => { const t0 = performance.now(), p = await later.call(this, whole(d)), t1 = performance.now(); if (d.vertex && l) { let f = prime.get(this); if (!f) prime.set(this, f = primer(this)); const g = parts.get(d.layout), bad = await f(p, d, JSON.parse(l).map((t, i) => t && [t, g[i]])).catch(e => e.message); if (bad) link.bad?.(d.label, bad) } link.took?.(d.label, t1 - t0, performance.now() - t1, link.open); return p }, ok, no }); next() }, l = plan.get(d.layout), id = ++ticket; if (!l || ![d.vertex, d.fragment, d.compute].every(s => !s || s.module instanceof Text)) return go();
-          const texts = [], at = new Map(), f = s => { if (!s) return s; if (!at.has(s.module)) { at.set(s.module, texts.length); texts.push(s.module.d) } return { ...s, module: at.get(s.module) } }, c = { ...d }; delete c.layout; delete c.label; for (const x of ['vertex', 'fragment', 'compute']) if (d[x]) c[x] = f(d[x]);
-          const key = JSON.stringify([k + 'Async', c, l, texts.map(x => x.id ?? x.code)]); link.note?.(key, idle.test(d.label)); const m = made.get(key); if (m === 2) return go(); if (m) return m.push(go);
+        const all = new Promise((ok, no) => { const go = () => { line.push({ go: async () => { const t0 = performance.now(), p = await later.call(this, whole(d)), t1 = performance.now(); if (d.vertex && l) { let f = prime.get(this); if (!f) prime.set(this, f = primer(this)); const g = parts.get(d.layout), bad = await f(p, d, JSON.parse(l).map((t, i) => t && [t, g[i]])).catch(e => e.message); if (bad) link.bad?.(d.label, bad) } link.took?.(d.label, t1 - t0, performance.now() - t1, link.open); return p }, ok, no }); next() }, l = plan.get(d.layout), id = ++ticket; if (!l || ![d.vertex, d.fragment].every(s => !s || s.module instanceof Text)) return go();
+          const { c, texts, name } = describe(k, d), key = sum(name); link.note?.(name); const m = made.get(key); if (m === 2) return go(); if (m) return m.push(go);
           if (team.some(w => w.ok)) { const j = { id, key, go, say: () => [id, k + 'Async', c, l, texts.map(x => x.code)] }; jobs.push(j); hand() } else go() }); const off = () => link.todo.delete(sn); all.then(off, off); return all };
     }
   }
