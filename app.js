@@ -1,6 +1,6 @@
 // Loads the game in the browser. The engine asks for the files of one area at a time (see src/core/web.gd); this page fetches them, turns the
 // pictures into the format of the graphics chip, puts them into the engine's file system and takes them out again as soon as they are loaded.
-import { Packer } from './tex.js?v=dc371dfa'; import { Sound } from './sound.js?v=dc371dfa'; import { prepare } from './gpu.js?v=dc371dfa'; import { inflate } from './inflate.js?v=dc371dfa';
+import { Packer } from './tex.js?v=f65d1a2d'; import { Sound } from './sound.js?v=f65d1a2d'; import { prepare } from './gpu.js?v=f65d1a2d'; import { inflate } from './inflate.js?v=f65d1a2d';
 const $ = s => document.querySelector(s), sub = $('#sub'), bar = $('#bar'), fill = $('#bar i'), go = $('#go'), front = $('#front'), Q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
 const TEST = Q.has('plan'), KEEP = matchMedia('(pointer: coarse)').matches || Q.has('touch'); window.LOG = []; const t0 = performance.now(), say = (k, ...a) => { if (TEST) LOG.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + k + ' ' + a.map(String).join(' ')); else if (k !== '.') console.warn(...a) };
 Error.stackTraceLimit = 90; addEventListener('error', e => { say('JSERR', e.message, (e.error?.stack || '').slice(0, 9000)); trip.bad('error', e.message); if (!TEST && Site.loading) setTimeout(() => performance.now() - drawn > 2500 && anew('an error: ' + e.message), 3000) });      // an error inside the engine ends its pictures for good
@@ -244,8 +244,9 @@ const Site = window.Site = {
   fill() { const d = document, e = d.documentElement; if (Site.filled()) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else Promise.resolve((e.requestFullscreen || e.webkitRequestFullscreen).call(e, { navigationUI: 'hide' })).then(() => Site.touch() && screen.orientation?.lock?.('landscape')).catch(() => 0) },
   lines: () => Math.round(height()),
   safe() {      // how far the camera notch, the round corners and the home bar reach into the screen
-    if (Q.has('safe')) return '[' + (innerWidth > innerHeight ? '59,0,59,21' : '0,59,0,34') + ']';
-    const t = document.createElement('div'); t.style.cssText = 'position:fixed;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'; document.body.append(t); const c = getComputedStyle(t), r = [c.paddingLeft, c.paddingTop, c.paddingRight, c.paddingBottom].map(parseFloat); t.remove(); return JSON.stringify(r) },
+    const a = window.orientation ?? screen.orientation?.angle, side = Q.has('safe') ? +Q.get('safe') : !KEEP || innerWidth < innerHeight ? 0 : a === 90 ? 1 : a === -90 || a === 270 ? 2 : 0;      // on which side the camera is: 1 left, 2 right
+    if (Q.has('safe')) return '[' + (innerWidth > innerHeight ? '59,0,59,21' : '0,59,0,34') + `,${side}]`;
+    const t = document.createElement('div'); t.style.cssText = 'position:fixed;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'; document.body.append(t); const c = getComputedStyle(t), r = [c.paddingLeft, c.paddingTop, c.paddingRight, c.paddingBottom].map(parseFloat); t.remove(); return JSON.stringify([...r, side]) },
   touch: () => matchMedia('(pointer: coarse)').matches || Q.has('touch'),
   started() { this.opening = false; trip.state('menu', 'the engine runs'); try { localStorage.removeItem('fs-last') } catch { } link?.open_?.(); let a = 'road'; try { a = localStorage.getItem('fs-area') || a } catch { } link?.early?.(a); note.classList.remove('on'); front.style.opacity = 0; setTimeout(() => front.remove(), 1000) },
 };
