@@ -1,6 +1,6 @@
 // Loads the game in the browser. The engine asks for the files of one area at a time (see src/core/web.gd); this page fetches them, turns the
 // pictures into the format of the graphics chip, puts them into the engine's file system and takes them out again as soon as they are loaded.
-import { Packer } from './tex.js?v=423f620b'; import { Sound } from './sound.js?v=423f620b'; import { prepare } from './gpu.js?v=423f620b'; import { inflate } from './inflate.js?v=423f620b';
+import { Packer } from './tex.js?v=dd12e32c'; import { Sound } from './sound.js?v=dd12e32c'; import { prepare } from './gpu.js?v=dd12e32c'; import { inflate } from './inflate.js?v=dd12e32c';
 const $ = s => document.querySelector(s), sub = $('#sub'), bar = $('#bar'), fill = $('#bar i'), go = $('#go'), front = $('#front'), Q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
 const TEST = Q.has('plan'), KEEP = matchMedia('(pointer: coarse)').matches || Q.has('touch'); window.LOG = []; const t0 = performance.now(), say = (k, ...a) => { if (TEST) LOG.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + k + ' ' + a.map(String).join(' ')); else if (k !== '.') console.warn(...a) };
 Error.stackTraceLimit = 90; addEventListener('error', e => say('JSERR', e.message, (e.error?.stack || '').slice(0, 9000))); addEventListener('unhandledrejection', e => say('REJ', e.reason?.stack || e.reason));

@@ -29,7 +29,7 @@ export function prepare() {
     } else if (!d.label && d.usage === 6 && s[0] * s[1] * s[2] > 60000 && (d.sampleCount ?? 1) === 1) {
       const k = key + d.format + (d.dimension || ''), n = turn.get(k) || 0; turn.set(k, n + 1); let l = pool.get(k); if (!l) pool.set(k, l = []); const old = l[n]?.deref(); if (old) return old; const t = make.call(this, d); l[n] = new WeakRef(t); return t;
     }
-    return make.call(this, d);
+    return use(make.call(this, d));      // the work pictures too: those of the hero screen alone are hundreds of MB
   };
   D.createBindGroup = function (d) { turn.clear(); return group.call(this, d) };
   // 8. The pictures of the interface come out of the engine's own files unpacked, four times as large as they have to be. While the game loads one of them it sets
