@@ -5,9 +5,13 @@
 const fewer = (l, d) => { if (l.maxStorageBuffersPerShaderStage >= 10 && l.maxSampledTexturesPerShaderStage >= 48) return d; const list = [...d.entries], at = new Map(list.map(e => [e.binding, e])), none = n => { const s = new Set(n); return { ...d, entries: list.map(e => s.has(e.binding) ? { ...e, visibility: 0 } : e) } };
   if ([6, 8, 10, 12, 16, 18, 24].every(n => /storage/.test(at.get(n)?.buffer?.type || '') && at.get(n).visibility === 2)) return none([16, 18]);
   const baked = [14, ...Array.from({ length: 15 }, (_, i) => 512 + i)]; return [8, 10, 12, ...baked].every(n => at.get(n)?.texture && at.get(n).visibility === 2) ? none(baked) : d };
+// Safari 27 on the iPhone translates a 3x3 matrix made of three columns of another one into a text that its own compiler refuses ("no matching constructor"). The shader of the sky has such a line.
+// With each column written as a vector of its own the result is the same, and the phone takes it. Also used in the helpers, as text.
+const mend = c => c.includes('mat3x3f(') ? c.replace(/mat3x3f\(((?:\w+\.)*\w+\[0\]), ((?:\w+\.)*\w+\[1\]), ((?:\w+\.)*\w+\[2\])\)/g, 'mat3x3f(vec3f($1), vec3f($2), vec3f($3))') : c;
 // Things about the graphics that have to be arranged before the engine starts.
 export function prepare() {
   const D = GPUDevice.prototype, E = GPUCommandEncoder.prototype;
+  { const f = D.createShaderModule; D.createShaderModule = function (d) { return f.call(this, { label: d.label || '', code: mend(String(d.code)) }) } }
   // 1. Safari allows 44 pictures in one drawing step. The engine asks for 48 before it starts its full renderer, and no step of this game uses more than 44.
   const L = Object.getOwnPropertyDescriptor(D, 'limits'); Object.defineProperty(D, 'limits', { configurable: true, get() { const l = L.get.call(this); return new Proxy(l, { get: (t, k) => k === 'maxSampledTexturesPerShaderStage' ? Math.max(48, t[k]) : t[k] }) } });
   { const f = D.createBindGroupLayout; D.createBindGroupLayout = function (d) { return f.call(this, fewer(L.get.call(this), d)) } }
@@ -100,12 +104,12 @@ export function prepare() {
     { const f = D.createPipelineLayout; D.createPipelineLayout = function (d) { const l = [...d.bindGroupLayouts].map(x => x ? plan.get(x) : null); if (l.includes(undefined)) { const r = f.call(this, d); parts.set(r, [...d.bindGroupLayouts]); return r }
         const k = l.map(x => x ? x.n : 0).join(); let w = whole_.get(k); if (!w) whole_.set(k, w = { t: JSON.stringify(l.map(x => x && x.t)), on: new WeakMap() }); let r = w.on.get(this); if (!r) { r = f.call(this, d); w.on.set(this, r); plan.set(r, w.t); parts.set(r, [...d.bindGroupLayouts]) } return r } }
     const helper = `${primer}
-let dev, prime; const lay = new Map(), group = new Map(), fewer = ${fewer};
+let dev, prime; const lay = new Map(), group = new Map(), fewer = ${fewer}, mend = ${mend};
       const G = t => { if (!t) return null; let g = group.get(t); if (!g) group.set(t, g = dev.createBindGroupLayout(fewer(dev.limits, { entries: JSON.parse(t) }))); return g };
       const L = t => { let l = lay.get(t); if (!l) lay.set(t, l = dev.createPipelineLayout({ bindGroupLayouts: JSON.parse(t).map(G) })); return l };
       onmessage = async e => { const [id, k, d, l, code] = e.data; if (id < 0) { dev?.destroy(); return close() }
         if (!id) { try { const a = await navigator.gpu.requestAdapter(k); dev = await a.requestDevice(d); prime = primer(dev); postMessage(0) } catch (x) { postMessage(-1) } return }
-        try { const m = code.map(c => dev.createShaderModule({ code: c })); d.layout = L(l); for (const s of ['vertex', 'fragment', 'compute']) if (d[s]) d[s].module = m[d[s].module]; const p = await dev[k](d); if (d.vertex) await prime(p, d, l ? JSON.parse(l).map(t => t && [t, G(t)]) : []) } catch (x) { }
+        try { const m = code.map(c => dev.createShaderModule({ code: mend(c) })); d.layout = L(l); for (const s of ['vertex', 'fragment', 'compute']) if (d[s]) d[s].module = m[d[s].module]; const p = await dev[k](d); if (d.vertex) await prime(p, d, l ? JSON.parse(l).map(t => t && [t, G(t)]) : []) } catch (x) { }
         postMessage(id) }`;
     // "early": drawing steps that an area is known to need (pipes.json, written by pipes.py from test runs). The team makes them while the area is still being
     // downloaded. "made": the steps known so far, by their description: 1 in work, 2 finished, or the list of those who wait for it.
